@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	localhttp "github.com/devchux/freesync/internal/http"
@@ -27,14 +29,16 @@ func runDashboard(args []string) error {
 		return errors.New("ui accepts only --port (0–65535)")
 	}
 
-	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/dashboard/provider", dashboardProvider)
+	api.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			http.Error(w, "Dashboard unavailable. Build Freesync with make build.", http.StatusServiceUnavailable)
 			return
 		}
 		http.NotFound(w, r)
 	})
-	server, err := localhttp.Listen(*port, web.Routes(fallback))
+	server, err := localhttp.Listen(*port, web.Routes(web.DirectStorage, api))
 	if err != nil {
 		return err
 	}
@@ -51,4 +55,27 @@ func runDashboard(args []string) error {
 	case <-ctx.Done():
 		return server.Shutdown()
 	}
+}
+
+// dashboardProvider exposes only the provider name, never the connection settings.
+func dashboardProvider(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	path, err := settingsPath()
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	var result struct {
+		Provider string `json:"provider"`
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "storage.json"))
+	if !errors.Is(err, os.ErrNotExist) {
+		if err != nil || json.Unmarshal(data, &result) != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
 }

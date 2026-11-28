@@ -1,4 +1,6 @@
 GO ?= go
+NPM ?= npm
+WEB_DIR := web
 BUILD_DIR ?= bin
 PREFIX ?= $(HOME)/.local
 INSTALL_DIR ?= $(PREFIX)/bin
@@ -10,7 +12,7 @@ WINDOWS_CLI = $(BUILD_DIR)/freesync-windows-$(WINDOWS_ARCH).exe
 HOST_OS := $(shell uname -s)
 
 .DEFAULT_GOAL := help
-.PHONY: help check-go check-macos check-linux check-linux-fuse deps deps-macos deps-linux build build-macos \
+.PHONY: web-build help check-go check-macos check-linux check-linux-fuse deps deps-macos deps-linux build build-macos \
 	build-linux build-windows install install-macos install-linux setup list mount mount-write
 
 help:
@@ -18,7 +20,8 @@ help:
 		'make deps           Download Go module dependencies' \
 		'make deps-macos     Install macOS prerequisites with Homebrew' \
 		'make deps-linux     Check Linux FUSE 3 headers and download Go modules' \
-		'make build          Build the CLI in bin/' \
+		'make web-build      Build the dashboard (requires Node.js and npm)' \
+		'make build          Build Freesync with the dashboard in bin/' \
 		'make build-macos    Build the CLI with macFUSE support' \
 		'make build-linux    Build the CLI with FUSE 3 support' \
 		'make build-windows  Build a Windows executable with WinFsp support' \
@@ -63,21 +66,25 @@ deps-macos: check-macos
 	@test -d /Library/Filesystems/macfuse.fs || brew install --cask macfuse
 	"$(GO)" mod download
 
-build: check-go
-	mkdir -p "$(BUILD_DIR)"
-	"$(GO)" build -o "$(CLI)" ./cmd/freesync
+web-build:
+	"$(NPM)" --prefix "$(WEB_DIR)" ci
+	"$(NPM)" --prefix "$(WEB_DIR)" run build
 
-build-macos: check-macos check-go
+build: check-go web-build
 	mkdir -p "$(BUILD_DIR)"
-	CGO_ENABLED=1 "$(GO)" build -tags macfuse -o "$(MACOS_CLI)" ./cmd/freesync
+	"$(GO)" build -tags dashboard -o "$(CLI)" ./cmd/freesync
 
-build-linux: check-linux-fuse check-go
+build-macos: check-macos check-go web-build
 	mkdir -p "$(BUILD_DIR)"
-	CGO_ENABLED=1 CGO_CPPFLAGS="$$CGO_CPPFLAGS $$(pkg-config --cflags fuse3)" "$(GO)" build -tags fuse3 -o "$(LINUX_CLI)" ./cmd/freesync
+	CGO_ENABLED=1 "$(GO)" build -tags macfuse,dashboard -o "$(MACOS_CLI)" ./cmd/freesync
 
-build-windows: check-go
+build-linux: check-linux-fuse check-go web-build
 	mkdir -p "$(BUILD_DIR)"
-	GOOS=windows GOARCH="$(WINDOWS_ARCH)" CGO_ENABLED=0 "$(GO)" build -tags winfsp -o "$(WINDOWS_CLI)" ./cmd/freesync
+	CGO_ENABLED=1 CGO_CPPFLAGS="$$CGO_CPPFLAGS $$(pkg-config --cflags fuse3)" "$(GO)" build -tags fuse3,dashboard -o "$(LINUX_CLI)" ./cmd/freesync
+
+build-windows: check-go web-build
+	mkdir -p "$(BUILD_DIR)"
+	GOOS=windows GOARCH="$(WINDOWS_ARCH)" CGO_ENABLED=0 "$(GO)" build -tags winfsp,dashboard -o "$(WINDOWS_CLI)" ./cmd/freesync
 
 install: build
 	mkdir -p "$(INSTALL_DIR)"

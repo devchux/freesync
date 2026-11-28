@@ -22,6 +22,7 @@ import (
 	"github.com/devchux/freesync/internal/managed"
 	"github.com/devchux/freesync/internal/route"
 	"github.com/devchux/freesync/internal/service"
+	"github.com/devchux/freesync/web"
 	"golang.org/x/term"
 )
 
@@ -238,7 +239,7 @@ func managedServer(action string, flags *flag.FlagSet, args []string) error {
 	}
 	defer db.Close()
 	managedServer := &managed.Server{DB: db, DatabaseType: backend, Contents: contents, AdminToken: token}
-	handler := route.Managed(managedServer)
+	handler := web.Routes(route.Managed(managedServer))
 	server := &http.Server{Addr: listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {

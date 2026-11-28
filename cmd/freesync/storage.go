@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -14,9 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/database"
-	"github.com/devchux/freesync/internal/drive"
 	"github.com/devchux/freesync/internal/service"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
@@ -27,37 +24,14 @@ type storageSettings struct {
 	PrivateKeyFile string `json:"privateKeyFile,omitempty"`
 }
 
-func runStorage(action string, args []string) error {
-	var cacheConfig cache.Config
-	var writable bool
-	var cloudinaryFallback int64
-	switch action {
-	case "mount":
-		flags := flag.NewFlagSet("storage mount", flag.ContinueOnError)
-		flags.Int64Var(&cloudinaryFallback, "cloudinary-fallback-bytes", 0, "maximum bytes for Cloudinary full-download fallback")
-		flags.BoolVar(&writable, "write", false, "enable queued writes where supported")
-		flags.DurationVar(&cacheConfig.DataTTL, "data-ttl", 0, "file data cache lifetime")
-		flags.DurationVar(&cacheConfig.MetadataTTL, "metadata-ttl", 0, "directory listing and file metadata cache lifetime")
-		if err := flags.Parse(args); err != nil {
-			return err
-		}
-		if flags.NArg() != 0 || cloudinaryFallback < 0 || cacheConfig.DataTTL < 0 || cacheConfig.MetadataTTL < 0 {
-			return errors.New("mount flags require non-negative cache durations and no positional arguments")
-		}
-	case "setup", "list":
-		if len(args) != 0 {
-			return errors.New(usage)
-		}
-	default:
-		return errors.New(usage)
-	}
+func configureProvider(setup bool) error {
 	settingsFile, err := settingsPath()
 	if err != nil {
 		return err
 	}
 	path := filepath.Join(filepath.Dir(settingsFile), "storage.json")
 	var cfg storageSettings
-	if action == "setup" {
+	if setup {
 		cfg, err = promptStorage()
 	} else {
 		cfg, err = loadStorageSettings(path)
@@ -68,50 +42,25 @@ func runStorage(action string, args []string) error {
 	if cfg, err = loadStorageSigner(cfg); err != nil {
 		return err
 	}
-	ctx := context.Background()
-	if action != "mount" {
-		parent, stop := signal.NotifyContext(ctx, os.Interrupt)
-		defer stop()
-		ctx = parent
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	store, err := service.NewStorage(ctx, cfg.StorageConfig)
 	if err != nil {
 		return err
 	}
-	if action == "mount" {
-		if cloudinaryFallback > 0 {
-			cleanup, err := store.EnableCloudinaryFallback(cloudinaryFallback)
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-		}
-		var writeConfig *drive.WriteConfig
-		if writable {
-			dbConfig, err := mountDatabaseConfig(settingsFile)
-			if err != nil {
-				return err
-			}
-			writeConfig = &drive.WriteConfig{
-				SpoolDir: storageQueuePath(filepath.Dir(settingsFile), cfg.StorageConfig),
-				Database: dbConfig,
-			}
-		}
-		return drive.Mount(store, writeConfig, cacheConfig)
-	}
 	objects, err := store.List(ctx, "")
 	if err != nil {
 		return fmt.Errorf("verify storage access: %w", err)
 	}
-	if action == "list" {
+	if !setup {
 		return json.NewEncoder(os.Stdout).Encode(objects)
 	}
 	if err := writeSettings(path, cfg); err != nil {
 		return fmt.Errorf("save storage settings: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "Connected to %s. Found %d objects. Run freesync storage list to view them.\n", cfg.Provider, len(objects))
+	fmt.Fprintf(os.Stderr, "Connected to %s. Found %d objects. Run freesync drive list to view them.\n", cfg.Provider, len(objects))
 	return nil
 }
 
@@ -214,7 +163,7 @@ func loadStorageSettings(path string) (storageSettings, error) {
 	var cfg storageSettings
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return cfg, errors.New("run freesync storage setup to connect a provider")
+		return cfg, errors.New("run freesync drive setup to connect a provider")
 	}
 	if err != nil {
 		return cfg, err

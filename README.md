@@ -48,8 +48,8 @@ For the CLI alone, install Go, then run `make deps`, `make install`, and `make s
    ```powershell
    $env:CGO_ENABLED = "0"
    go build -tags winfsp -o freesync.exe ./cmd/freesync
-   .\freesync.exe storage setup
-   .\freesync.exe storage mount
+   .\freesync.exe drive setup
+   .\freesync.exe drive mount
    ```
 
    To build the Windows executable from macOS or Linux, run `make build-windows` and copy `bin/freesync-windows-amd64.exe` to the Windows machine.
@@ -81,7 +81,11 @@ On Windows, use `go build -o freesync.exe ./cmd/freesync` and run `.\freesync.ex
 
 ## Connect your storage
 
-Run `make setup` or `./freesync storage setup` and choose a provider. Use an existing bucket, container, server directory, or Cloudinary account.
+Use `freesync drive setup` to connect existing provider storage, then `freesync drive mount` to open it. To connect a drive on a FreeSync server, run `freesync drive setup --backend managed --server https://drive.example.com --drive team --email alice@example.com`, then use the same mount command. Setup saves the default connection on this computer. FreeSync prompts for the managed account password each time.
+
+Use `freesync drive mount --backend direct` to open the configured provider regardless of the default connection. Use `freesync drive mount --backend managed --server URL --drive NAME --email ADDRESS` for a one-off managed connection.
+
+Run `make setup` or `./freesync drive setup` and choose a provider. Use an existing bucket, container, server directory, or Cloudinary account.
 
 | Enter at the prompt | What you need |
 | --- | --- |
@@ -90,14 +94,14 @@ Run `make setup` or `./freesync storage setup` and choose a provider. Use an exi
 | `sftp` | Server address including its port, SSH username, absolute remote directory, and a local private-key path. FreeSync defaults to `~/.ssh/known_hosts` for host verification. |
 | `cloudinary` | Cloud name, API key, and API secret. The terminal hides the secret during entry. FreeSync saves it in the local, unencrypted `storage.json` settings file, which it creates with owner-only permissions on Unix. |
 
-Setup verifies that it can list objects before saving. Run `./freesync storage list` to list remote files or rerun setup to switch providers.
+Setup verifies that it can list objects before saving. Run `./freesync drive list` to list remote files or rerun setup to switch providers.
 
 ## Mount and eject the drive on macOS
 
 Run `make mount` from the checkout, or invoke your macFUSE-enabled binary directly:
 
 ```sh
-./freesync storage mount
+./freesync drive mount
 ```
 
 In Finder, press **Shift–Command–G**, enter `~/FreeSync`, and press Return. FreeSync creates this mount location if needed. If it already exists, it must be an empty directory. Keep the mount command running while you use the drive. Eject the volume in Finder or press **Ctrl+C** in the terminal when you're done.
@@ -106,10 +110,10 @@ The default mount is read-only. A separate local sync folder is unnecessary. Liv
 
 ## Native writable mounts
 
-Connect an S3 bucket or Azure Blob container with `freesync storage setup`, then use the mount-enabled build for your platform:
+Connect an S3 bucket or Azure Blob container with `freesync drive setup`, then use the mount-enabled build for your platform:
 
 ```sh
-freesync storage mount --write
+freesync drive mount --write
 ```
 
 On macOS or Linux, `make mount-write` builds and runs the same command. For Azure or S3, the connection needs permission to list, read, write, and delete files. SFTP and Cloudinary currently use read-only mounts.
@@ -125,7 +129,7 @@ File renames publish the destination before conditionally deleting the source. B
 Set cache lifetimes when starting the mount:
 
 ```sh
-freesync storage mount --data-ttl 30s --metadata-ttl 10s
+freesync drive mount --data-ttl 30s --metadata-ttl 10s
 ```
 
 For Cloudinary, add `--cloudinary-fallback-bytes 268435456` to allow a full download when the provider ignores a range request. The mount stores one complete asset revision at a time in a private temporary directory, bounded by the specified byte limit. The fallback is disabled by default. A normal unmount removes the temporary files.
@@ -138,21 +142,21 @@ On writable mounts, the terminal reports uploads as pending, uploading, committe
 
 ## Self-host a managed drive
 
-A FreeSync server provides per-drive sharing and revision checks. It stores metadata and permissions in SQLite, PostgreSQL, or MySQL and uses the existing storage service for file contents. Run one server per managed database and configure a dedicated bucket, container, or storage root with `freesync storage setup`. The server stores internal objects under `.freesync-managed/`.
+A FreeSync server provides per-drive sharing and revision checks. It stores metadata and permissions in SQLite, PostgreSQL, or MySQL and uses the existing storage service for file contents. Run one server per managed database and configure a dedicated bucket, container, or storage root with `freesync drive setup`. The server stores internal objects under `.freesync-managed/`.
 
-Run `freesync managed serve`. SQLite is the default. To use PostgreSQL or MySQL, pass `--db-type postgres` or `--db-type mysql` and `--db CONNECTION_STRING` to `serve` and `restore`. The server listens on loopback by default. To connect from other computers, put it behind an HTTPS reverse proxy that preserves the public Host header and pass `--server https://drive.example.com` to client commands.
+Run `freesync drive serve`. SQLite is the default. To use PostgreSQL or MySQL, pass `--db-type postgres` or `--db-type mysql` and `--db CONNECTION_STRING` to `serve` and `restore`. The server listens on loopback by default. To connect from other computers, put it behind an HTTPS reverse proxy that preserves the public Host header and pass `--server https://drive.example.com` to client commands.
 
 Users sign up with a full name, email address, and password. The account that creates a drive owns it and can invite registered users, set their read or write access, and revoke access. An invitee signs in to accept the invitation.
 
 ```sh
-freesync managed signup --name "Alice Owner" --email alice@example.com
-freesync managed create --drive team --email alice@example.com
-freesync managed invite --drive team --email alice@example.com --member bob@example.com --write
-freesync managed accept --drive team --email bob@example.com
-freesync managed mount --drive team --email bob@example.com --write
+freesync drive signup --name "Alice Owner" --email alice@example.com
+freesync drive create --drive team --email alice@example.com
+freesync drive invite --drive team --email alice@example.com --member bob@example.com --write
+freesync drive accept --drive team --email bob@example.com
+freesync drive mount --backend managed --drive team --email bob@example.com --write
 ```
 
-Bob must sign up before Alice invites him. FreeSync prompts for the password in the terminal. For read-only access, omit `--write` from both `invite` and `mount`. To revoke Bob's access, Alice runs `freesync managed revoke --drive team --email alice@example.com --member bob@example.com`.
+Bob must sign up before Alice invites him. FreeSync prompts for the password in the terminal. For read-only access, omit `--write` from both `invite` and `mount`. To revoke Bob's access, Alice runs `freesync drive revoke --drive team --email alice@example.com --member bob@example.com`.
 
 Email addresses identify accounts on this server. The server does not send email verification messages or invitations.
 
@@ -178,8 +182,6 @@ FreeSync expires old versions in the background and retries failed storage delet
 
 ### Export and recovery
 
-A member can run `freesync managed export --drive team --email bob@example.com --file team.tar` to download a tar archive of ordinary files. Configure the same random `FREESYNC_MANAGED_ADMIN_TOKEN` of at least 32 characters on the server and administrative client to enable backup and legacy ownership recovery. An administrator can run `freesync managed backup --file server.tar` to save all drives, current file contents, and managed-drive metadata, including accounts, password hashes, ownership, permissions, and invitations. Users sign in again after restore. The backup format works across all three database engines. The server protects the snapshot against concurrent writes while streaming it.
+A member can run `freesync drive export --drive team --email bob@example.com --file team.tar` to download a tar archive of ordinary files. Configure the same random `FREESYNC_MANAGED_ADMIN_TOKEN` of at least 32 characters on the server and administrative client to enable backup. An administrator can run `freesync drive backup --file server.tar` to save all drives, current file contents, and managed-drive metadata, including accounts, password hashes, ownership, permissions, and invitations. Users sign in again after restore. The backup format works across all three database engines. The server protects the snapshot against concurrent writes while streaming it.
 
-On a fresh server, configure an empty storage backend and run `freesync managed restore --db /path/to/managed.sqlite --file server.tar` with a database that has no managed drives or accounts. For PostgreSQL and MySQL, create the database first and pass its connection string instead of a file path. Start the server with `freesync managed serve --db /path/to/managed.sqlite` and its configured admin token. Member email addresses and passwords continue working with the restored database. Preserve client spool files separately if they contain pending or conflicted edits.
-
-For a drive created before account ownership, first register the intended owner and run `freesync managed claim --drive team --email alice@example.com` as the server administrator. The new owner can invite members through their accounts.
+On a fresh server, configure an empty storage backend and run `freesync drive restore --db /path/to/managed.sqlite --file server.tar` with a database that has no managed drives or accounts. For PostgreSQL and MySQL, create the database first and pass its connection string instead of a file path. Start the server with `freesync drive serve --db /path/to/managed.sqlite` and its configured admin token. Member email addresses and passwords continue working with the restored database. Preserve client spool files separately if they contain pending or conflicted edits.

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,9 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/database"
-	"github.com/devchux/freesync/internal/drive"
 	"github.com/devchux/freesync/internal/managed"
 	"github.com/devchux/freesync/internal/route"
 	"github.com/devchux/freesync/internal/service"
@@ -26,24 +23,18 @@ import (
 	"golang.org/x/term"
 )
 
-const managedUsage = "Usage: freesync managed [serve | signup | create | claim | invite | accept | revoke | mount | export | backup | restore] [flags]"
-
-func runManaged(args []string) error {
-	if len(args) == 0 {
-		return errors.New(managedUsage)
-	}
-	action := args[0]
-	flags := flag.NewFlagSet("managed "+action, flag.ContinueOnError)
-	switch action {
-	case "serve", "restore":
-		return managedServer(action, flags, args[1:])
-	case "signup", "create", "claim", "invite", "accept", "revoke", "mount", "export", "backup":
-	default:
-		return errors.New(managedUsage)
+func runManagedDrive(action string, args []string) error {
+	flags := flag.NewFlagSet("drive "+action, flag.ContinueOnError)
+	if action == "serve" || action == "restore" {
+		err := managedServer(action, flags, args)
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
 	}
 	endpoint := flags.String("server", "http://127.0.0.1:8484", "managed server URL")
 	id := flags.String("drive", "default", "drive name")
-	email := flags.String("email", "", "account email (target for claim)")
+	email := flags.String("email", "", "account email")
 	var member, file, fullName string
 	var writable bool
 	switch action {
@@ -54,22 +45,22 @@ func runManaged(args []string) error {
 		if action == "invite" {
 			flags.BoolVar(&writable, "write", false, "grant write access")
 		}
-	case "mount":
-		flags.BoolVar(&writable, "write", false, "enable staged writes")
 	case "export", "backup":
 		flags.StringVar(&file, "file", "", "destination tar archive")
 	}
-	if err := flags.Parse(args[1:]); err != nil {
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New(managedUsage)
+		return errors.New(driveUsage)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	var account managed.Account
 	var token string
-	if action == "backup" || action == "claim" {
+	if action == "backup" {
 		token = os.Getenv("FREESYNC_MANAGED_ADMIN_TOKEN")
 		if token == "" {
 			return errors.New("set FREESYNC_MANAGED_ADMIN_TOKEN for this operation")
@@ -91,7 +82,7 @@ func runManaged(args []string) error {
 			}
 			return managed.SignUp(authCtx, *endpoint, fullName, *email, string(password))
 		}
-		account, token, err = managed.Login(authCtx, *endpoint, *email, string(password))
+		_, token, err = managed.Login(authCtx, *endpoint, *email, string(password))
 		clear(password)
 		if err != nil {
 			return err
@@ -100,31 +91,6 @@ func runManaged(args []string) error {
 	client, err := managed.NewClient(*endpoint, *id, token)
 	if err != nil {
 		return err
-	}
-	if action == "mount" {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := client.CheckAccess(ctx); err != nil {
-			return err
-		}
-		var writes *drive.WriteConfig
-		if writable {
-			config, err := settingsPath()
-			if err != nil {
-				return err
-			}
-			spool := fmt.Sprintf("%x", sha256.Sum256([]byte(*endpoint+"\x00"+*id+"\x00"+account.ID)))
-			dir := filepath.Join(filepath.Dir(config), "managed-spool", spool)
-			dbConfig, err := mountDatabaseConfig(config)
-			if err != nil {
-				return err
-			}
-			if dbConfig.Type == database.SQLite && dbConfig.Address == "" {
-				dbConfig.Address = filepath.Join(dir, "queue.sqlite")
-			}
-			writes = &drive.WriteConfig{SpoolDir: dir, Database: dbConfig}
-		}
-		return drive.Mount(client, writes, cache.Config{})
 	}
 	method := http.MethodPost
 	if action == "backup" || action == "export" {
@@ -142,12 +108,6 @@ func runManaged(args []string) error {
 		if writable {
 			params.Set("write", "true")
 		}
-	}
-	if action == "claim" {
-		if *email == "" {
-			return errors.New("--email is required for claim")
-		}
-		params.Set("email", *email)
 	}
 	response, err := client.Request(ctx, method, action, params, nil)
 	if err != nil {
@@ -183,7 +143,7 @@ func managedServer(action string, flags *flag.FlagSet, args []string) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New(managedUsage)
+		return errors.New(driveUsage)
 	}
 	settings, err := settingsPath()
 	if err != nil {

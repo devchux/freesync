@@ -1,0 +1,220 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/devchux/freesync/internal/cache"
+	"github.com/devchux/freesync/internal/database"
+	"github.com/devchux/freesync/internal/drive"
+	"github.com/devchux/freesync/internal/managed"
+	"github.com/devchux/freesync/internal/service"
+)
+
+const driveUsage = "Usage: freesync drive [setup | mount | list | serve | signup | create | invite | accept | revoke | export | backup | restore] [flags]"
+
+type driveConnection struct {
+	Backend string `json:"backend"`
+	Server  string `json:"server,omitempty"`
+	Drive   string `json:"drive,omitempty"`
+	Email   string `json:"email,omitempty"`
+}
+
+func (cfg *driveConnection) bind(flags *flag.FlagSet, backend string) {
+	flags.StringVar(&cfg.Backend, "backend", backend, "drive backend (direct or managed)")
+	flags.StringVar(&cfg.Server, "server", "http://127.0.0.1:8484", "managed server URL")
+	flags.StringVar(&cfg.Drive, "drive", "default", "managed drive name")
+	flags.StringVar(&cfg.Email, "email", "", "managed account email")
+}
+
+func runDrive(args []string) error {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Println(driveUsage)
+		return nil
+	}
+	if len(args) == 0 {
+		return errors.New(driveUsage)
+	}
+	switch args[0] {
+	case "mount":
+		return runDriveMount(args[1:])
+	case "list":
+		if len(args) != 1 {
+			return errors.New("Usage: freesync drive list")
+		}
+		return configureProvider(false)
+	case "serve", "signup", "create", "invite", "accept", "revoke", "export", "backup", "restore":
+		return runManagedDrive(args[0], args[1:])
+	case "setup":
+		var cfg driveConnection
+		flags := flag.NewFlagSet("drive setup", flag.ContinueOnError)
+		cfg.bind(flags, "direct")
+		if err := flags.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New(driveUsage)
+		}
+		path, err := settingsPath()
+		if err != nil {
+			return err
+		}
+		switch cfg.Backend {
+		case "direct":
+			if err := configureProvider(true); err != nil {
+				return err
+			}
+			cfg = driveConnection{Backend: "direct"}
+		case "managed":
+			if _, _, err := cfg.connectManaged(); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unknown drive backend %q", cfg.Backend)
+		}
+		return writeSettings(filepath.Join(filepath.Dir(path), "drive.json"), cfg)
+	default:
+		return errors.New(driveUsage)
+	}
+}
+
+func runDriveMount(args []string) error {
+	var cfg driveConnection
+	var caches cache.Config
+	flags := flag.NewFlagSet("drive mount", flag.ContinueOnError)
+	cfg.bind(flags, "")
+	writable := flags.Bool("write", false, "enable queued writes where supported")
+	fallback := flags.Int64("cloudinary-fallback-bytes", 0, "maximum bytes for Cloudinary full-download fallback")
+	flags.DurationVar(&caches.DataTTL, "data-ttl", 0, "file data cache lifetime")
+	flags.DurationVar(&caches.MetadataTTL, "metadata-ttl", 0, "directory listing and file metadata cache lifetime")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 || *fallback < 0 || caches.DataTTL < 0 || caches.MetadataTTL < 0 {
+		return errors.New("mount requires non-negative cache durations and fallback bytes and no positional arguments")
+	}
+	path, err := settingsPath()
+	if err != nil {
+		return err
+	}
+	configDir := filepath.Dir(path)
+	if cfg.Backend == "" {
+		data, err := os.ReadFile(filepath.Join(configDir, "drive.json"))
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			cfg.Backend = "direct"
+		case err != nil:
+			return err
+		default:
+			saved := cfg
+			if err := json.Unmarshal(data, &saved); err != nil {
+				return fmt.Errorf("load drive configuration: %w", err)
+			}
+			// Explicit connection flags take precedence over saved values.
+			flags.Visit(func(f *flag.Flag) {
+				switch f.Name {
+				case "server":
+					saved.Server = cfg.Server
+				case "drive":
+					saved.Drive = cfg.Drive
+				case "email":
+					saved.Email = cfg.Email
+				}
+			})
+			cfg = saved
+		}
+	}
+	var remote drive.MountStorage
+	var spool string
+	var sqliteQueue string
+	switch cfg.Backend {
+	case "direct":
+		provider, err := loadStorageSettings(filepath.Join(configDir, "storage.json"))
+		if err != nil {
+			return err
+		}
+		provider, err = loadStorageSigner(provider)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		store, err := service.NewStorage(ctx, provider.StorageConfig)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if *fallback > 0 {
+			cleanup, err := store.EnableCloudinaryFallback(*fallback)
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+		}
+		remote = store
+		spool = storageQueuePath(configDir, provider.StorageConfig)
+	case "managed":
+		if *fallback > 0 {
+			return errors.New("Cloudinary fallback requires a direct drive")
+		}
+		client, accountID, err := cfg.connectManaged()
+		if err != nil {
+			return err
+		}
+		remote = client
+		identity := sha256.Sum256([]byte(cfg.Server + "\x00" + cfg.Drive + "\x00" + accountID))
+		spool = filepath.Join(configDir, "managed-spool", fmt.Sprintf("%x", identity))
+		sqliteQueue = filepath.Join(spool, "queue.sqlite")
+	default:
+		return fmt.Errorf("unknown drive backend %q", cfg.Backend)
+	}
+	var writes *drive.WriteConfig
+	if *writable {
+		db, err := mountDatabaseConfig(path)
+		if err != nil {
+			return err
+		}
+		if db.Type == database.SQLite && db.Address == "" {
+			db.Address = sqliteQueue
+		}
+		writes = &drive.WriteConfig{SpoolDir: spool, Database: db}
+	}
+	return drive.Mount(remote, writes, caches)
+}
+
+func (cfg driveConnection) connectManaged() (*managed.Client, string, error) {
+	if cfg.Email == "" {
+		return nil, "", errors.New("--email is required for a managed drive")
+	}
+	password, err := managedPassword()
+	if err != nil {
+		return nil, "", err
+	}
+	defer clear(password)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	account, token, err := managed.Login(ctx, cfg.Server, cfg.Email, string(password))
+	if err != nil {
+		return nil, "", err
+	}
+	client, err := managed.NewClient(cfg.Server, cfg.Drive, token)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := client.CheckAccess(ctx); err != nil {
+		return nil, "", err
+	}
+	return client, account.ID, nil
+}

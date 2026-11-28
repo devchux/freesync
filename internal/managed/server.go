@@ -79,17 +79,15 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
-	if action == "backup" || action == "claim" {
+	if action == "backup" {
 		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if s.AdminToken == "" || subtle.ConstantTimeCompare([]byte(digest(token)), []byte(digest(s.AdminToken))) != 1 {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		switch {
-		case action == "backup" && r.Method == http.MethodGet:
+		case r.Method == http.MethodGet:
 			s.respondError(w, s.archive(w, ctx, drive, true))
-		case action == "claim" && r.Method == http.MethodPost:
-			s.respondError(w, s.claim(ctx, drive, r.URL.Query().Get("email")))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

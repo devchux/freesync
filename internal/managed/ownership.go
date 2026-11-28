@@ -77,27 +77,6 @@ func (s *Server) createDrive(ctx context.Context, drive, accountID string) error
 	return tx.Commit()
 }
 
-func (s *Server) claim(ctx context.Context, drive, email string) error {
-	queries := s.queries()
-	if _, err := queries.ManagedDriveByID(ctx, drive); errors.Is(err, sql.ErrNoRows) {
-		return fs.ErrInvalid
-	} else if err != nil {
-		return err
-	}
-	_, err := queries.ManagedDriveOwner(ctx, drive)
-	if err == nil {
-		return fs.ErrExist
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	accountID, err := s.accountID(ctx, email)
-	if err != nil {
-		return err
-	}
-	return queries.InsertManagedOwner(ctx, drive, accountID)
-}
-
 func (s *Server) accountID(ctx context.Context, rawEmail string) (string, error) {
 	email, valid := emailAddress(rawEmail)
 	if !valid {

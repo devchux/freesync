@@ -99,23 +99,23 @@ install-linux: build-linux
 	install -m 0755 "$(LINUX_CLI)" "$(INSTALL_DIR)/freesync"
 
 setup: build
-	"$(CLI)" storage setup
+	"$(CLI)" drive setup
 
 list: build
-	"$(CLI)" storage list
+	"$(CLI)" drive list
 
 ifeq ($(HOST_OS),Linux)
 mount: build-linux
-	"$(LINUX_CLI)" storage mount
+	"$(LINUX_CLI)" drive mount
 
 mount-write: build-linux
-	"$(LINUX_CLI)" storage mount --write
+	"$(LINUX_CLI)" drive mount --write
 else ifeq ($(HOST_OS),Darwin)
 mount: build-macos
-	"$(MACOS_CLI)" storage mount
+	"$(MACOS_CLI)" drive mount
 
 mount-write: build-macos
-	"$(MACOS_CLI)" storage mount --write
+	"$(MACOS_CLI)" drive mount --write
 else
 mount mount-write:
 	@echo 'See README.md for platform-specific mount instructions.' >&2; exit 1

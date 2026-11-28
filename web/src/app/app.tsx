@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button"
+import { Terminal } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Card } from "@/components/ui/card"
 import { StatusMessage } from "@/components/ui/status-message"
@@ -6,13 +7,12 @@ import { loadMode, modes, Workspace, type Mode } from "@/features/dashboard"
 import { DashboardLayout } from "./layouts/dashboard-layout"
 
 function DashboardNavigation({ mode }: { mode: Mode }) {
-  const { title, icon: Icon } = modes[mode]
+  const { icon: Icon } = modes[mode]
   const direct = mode === "direct"
   return (
     <>
-      <p className="flex min-h-10 items-center gap-2 rounded-lg bg-accent px-3 font-medium"><Icon aria-hidden="true" className="size-4 shrink-0" />{title}</p>
-      <a href="#inventory" className="dashboard-link">{direct ? "Storage overview" : "Drive overview"}</a>
-      <a href="#setup" className="dashboard-link">Mount setup</a>
+      <a href="#inventory" className="dashboard-link"><Icon aria-hidden="true" className="size-4 shrink-0" />{direct ? "Storage overview" : "Drive overview"}</a>
+      <a href="#setup" className="dashboard-link"><Terminal aria-hidden="true" className="size-4 shrink-0" />Mount setup</a>
     </>
   )
 }
@@ -42,7 +42,7 @@ export function App() {
   }
 
   return (
-    <DashboardLayout navigation={mode && <DashboardNavigation mode={mode} />}>
+    <DashboardLayout title={mode && modes[mode].title} navigation={mode && <DashboardNavigation mode={mode} />}>
       {mode ? <Workspace mode={mode} /> : <>
         <h1 className="text-3xl font-semibold tracking-tight">Dashboard</h1>
         <Card>

@@ -1,3 +1,4 @@
+import { Copy } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 
@@ -18,9 +19,9 @@ export function MountCommands({ direct }: { direct: boolean }) {
       {[{ label: "Set up the connection", command: setup }, { label: "Mount the drive", command: "freesync drive mount" }].map(({ label, command }) => (
         <li className="flex flex-col gap-2" key={label}>
           <p className="font-medium">{label}</p>
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted p-3">
+          <div className="dashboard-command">
             <code className="min-w-0 [overflow-wrap:anywhere]">{command}</code>
-            <Button variant="outline" aria-label={`Copy command to ${label.toLowerCase()}`} onClick={() => void copy(command)}>Copy</Button>
+            <Button variant="secondary" aria-label={`Copy command to ${label.toLowerCase()}`} onClick={() => void copy(command)}><Copy aria-hidden="true" data-icon="inline-start" />Copy</Button>
           </div>
         </li>
       ))}

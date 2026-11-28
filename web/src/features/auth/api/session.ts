@@ -1,15 +1,18 @@
-export async function signIn(email: string, password: string) {
-  const response = await fetch("/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
-  })
-  if (response.status === 401) return false
-  if (!response.ok) throw new Error("Sign-in request failed")
-  return true
+import { isAxiosError } from "axios"
+import { api } from "@/lib/axios"
+
+type Credentials = { email: string; password: string }
+
+export async function signIn(credentials: Credentials) {
+  try {
+    await api.post("/auth/login", credentials)
+    return true
+  } catch (error) {
+    if (isAxiosError(error) && error.response?.status === 401) return false
+    throw new Error("Couldn’t sign in. Try again in a moment.")
+  }
 }
 
 export async function signOut() {
-  const response = await fetch("/auth/logout", { method: "POST" })
-  if (!response.ok) throw new Error("Sign-out request failed")
+  await api.post("/auth/logout")
 }

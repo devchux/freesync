@@ -6,30 +6,28 @@ import { toast } from "@/components/ui/toast"
 import { RefreshCw, Terminal } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { StatusMessage } from "@/components/ui/status-message"
-import { SignInForm, signOut } from "@/features/auth"
+import { SignInForm, useSignOut } from "@/features/auth"
 import { useInventory } from "../hooks/use-inventory"
 import { modes } from "../modes"
 import type { Mode } from "../types"
+import { DirectStorageSetup } from "./direct-storage-setup"
 import { InventoryTable } from "./inventory-table"
 import { MountCommands } from "./mount-commands"
 
 export function Workspace({ mode }: { mode: Mode }) {
-  const { inventory, refresh, setInventory } = useInventory(mode)
+  const { inventory, refresh, markSignedOut } = useInventory(mode)
   const [query, setQuery] = useState("")
-  const [signingOut, setSigningOut] = useState(false)
+  const { mutateAsync: signOut, isPending: signingOut } = useSignOut()
   const direct = mode === "direct"
   const { description } = modes[mode]
   async function handleSignOut() {
-    setSigningOut(true)
     try {
       await signOut()
       setQuery("")
-      setInventory({ state: "signed-out" })
+      await markSignedOut()
       toast.add({ title: "Signed out" })
     } catch {
       toast.add({ title: "Couldn’t sign out", description: "Try again in a moment." })
-    } finally {
-      setSigningOut(false)
     }
   }
 
@@ -94,7 +92,7 @@ export function Workspace({ mode }: { mode: Mode }) {
                         <Input id="inventory-filter" type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
                       </Field>
                     )}
-                    <Button variant="outline" className="ml-auto" type="button" onClick={refresh} disabled={inventory.state === "loading" || signingOut}>
+                    <Button variant="outline" className="ml-auto" type="button" onClick={() => void refresh()} disabled={inventory.state === "loading" || signingOut}>
                       <RefreshCw aria-hidden="true" data-icon="inline-start" />{inventory.state === "error" ? "Retry" : "Refresh"}
                     </Button>
                   </div>
@@ -118,9 +116,9 @@ export function Workspace({ mode }: { mode: Mode }) {
           <Card className="dashboard-panel">
             <CardHeader>
               <CardTitle><h2 id="setup-heading" className="dashboard-panel-title"><Terminal aria-hidden="true" className="size-5" />Mount setup</h2></CardTitle>
-              <CardDescription>{direct ? "Run these commands on the computer where you want to mount your storage." : "Replace URL, NAME, and ADDRESS with your server URL, drive name, and account email."}</CardDescription>
+              <CardDescription>{direct ? "Test your provider connection and mount it on this computer." : "Replace URL, NAME, and ADDRESS with your server URL, drive name, and account email."}</CardDescription>
             </CardHeader>
-            <CardContent><MountCommands direct={direct} /></CardContent>
+            <CardContent>{direct ? <DirectStorageSetup /> : <MountCommands direct={false} />}</CardContent>
           </Card>
         </section>
       </div>

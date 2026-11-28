@@ -52,9 +52,10 @@ type filesystem struct {
 	mutations   sync.Mutex
 	writers     map[string]*openFile
 	stopWrites  func()
+	onMount     func()
 }
 
-func mount(store MountStorage, location, options, runtimeName string, writes *WriteConfig, cacheConfig cache.Config) (err error) {
+func mount(ctx context.Context, store MountStorage, location, options, runtimeName string, writes *WriteConfig, cacheConfig cache.Config, ready func(string)) (err error) {
 	files := &filesystem{store: store, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
 	files.directories = cache.New[string, []service.DriveEntry](cacheConfig.MetadataTTL, 64)
 	files.metadata = cache.New[string, storage.FileInfo](cacheConfig.MetadataTTL, 1024)
@@ -92,6 +93,20 @@ func mount(store MountStorage, location, options, runtimeName string, writes *Wr
 		options = "ro," + options
 	}
 	host := fuse.NewFileSystemHost(files)
+	if ready != nil {
+		finished := make(chan struct{})
+		defer close(finished)
+		files.onMount = func() {
+			ready(location)
+			go func() {
+				select {
+				case <-ctx.Done():
+					host.Unmount()
+				case <-finished:
+				}
+			}()
+		}
+	}
 	if runtime.GOOS == "linux" {
 		host.SetDirectIO(true)
 	}
@@ -136,7 +151,9 @@ func (f *filesystem) readDirectory(ctx context.Context, dir string) ([]service.D
 }
 
 func (f *filesystem) Init() {
-	if f.directories != nil {
+	if f.onMount != nil {
+		defer f.onMount()
+	} else if f.directories != nil {
 		fmt.Fprintln(os.Stderr, "Type refresh and press Enter to clear the mount cache.")
 		go f.readMountCommands()
 	}

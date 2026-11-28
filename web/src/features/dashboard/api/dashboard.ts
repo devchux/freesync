@@ -1,11 +1,10 @@
+import { api } from "@/lib/axios"
 import type { Inventory, Mode } from "../types"
 
 type Drive = { id: string; owner: boolean; pending: boolean; writable: boolean }
 
 export async function loadMode(signal: AbortSignal): Promise<Mode> {
-  const response = await fetch("/api/dashboard", { signal })
-  if (!response.ok) throw new Error("Dashboard request failed")
-  const { mode } = await response.json()
+  const { data: { mode } } = await api.get<{ mode: unknown }>("/api/dashboard", { signal })
   if (mode !== "direct" && mode !== "managed") throw new Error("Unknown dashboard mode")
   return mode
 }
@@ -15,15 +14,16 @@ const providerNames: Record<string, string> = {
 }
 
 export async function loadInventory(mode: Mode, signal: AbortSignal): Promise<Inventory> {
-  const response = await fetch(mode === "direct" ? "/api/dashboard/provider" : "/drives", { signal })
-  if (mode === "managed" && response.status === 401) return { state: "signed-out" }
-  if (!response.ok) throw new Error("Inventory request failed")
   if (mode === "direct") {
-    const { provider }: { provider: string } = await response.json()
+    const { data: { provider } } = await api.get<{ provider: string }>("/api/dashboard/provider", { signal })
     const rows = provider ? [{ name: providerNames[provider] ?? provider, access: "Local", status: "Configured" }] : []
     return { state: "ready", rows }
   }
-  const drives: Drive[] = await response.json()
+  const { data: drives, status } = await api.get<Drive[]>("/drives", {
+    signal,
+    validateStatus: (status) => status === 200 || status === 401,
+  })
+  if (status === 401) return { state: "signed-out" }
   return {
     state: "ready",
     rows: drives.map(({ id, owner, pending, writable }) => ({

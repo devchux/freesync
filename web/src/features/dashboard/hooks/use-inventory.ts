@@ -1,25 +1,21 @@
-import { useEffect, useState } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { loadInventory } from "../api/dashboard"
 import type { Inventory, Mode } from "../types"
 
-export function useInventory(mode: Mode) {
-  const [inventory, setInventory] = useState<Inventory>({ state: "loading" })
-  const [reload, setReload] = useState(0)
+export const inventoryKey = (mode: Mode) => ["dashboard", "inventory", mode] as const
 
-  const refresh = () => {
-    setInventory({ state: "loading" })
-    setReload((current) => current + 1)
+export function useInventory(mode: Mode) {
+  const client = useQueryClient()
+  const queryKey = inventoryKey(mode)
+  const query = useQuery({ queryKey, queryFn: ({ signal }) => loadInventory(mode, signal) })
+  const inventory: Inventory = query.isFetching
+    ? { state: "loading" }
+    : query.isError ? { state: "error" } : query.data ?? { state: "loading" }
+
+  async function markSignedOut() {
+    await client.cancelQueries({ queryKey })
+    client.setQueryData<Inventory>(queryKey, { state: "signed-out" })
   }
 
-  useEffect(() => {
-    const request = new AbortController()
-    loadInventory(mode, request.signal).then((result) => {
-      if (!request.signal.aborted) setInventory(result)
-    }).catch(() => {
-      if (!request.signal.aborted) setInventory({ state: "error" })
-    })
-    return () => request.abort()
-  }, [mode, reload])
-
-  return { inventory, refresh, setInventory }
+  return { inventory, refresh: query.refetch, markSignedOut }
 }

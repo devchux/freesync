@@ -173,6 +173,10 @@ func loadStorageSettings(path string) (storageSettings, error) {
 }
 
 func loadStorageSigner(cfg storageSettings) (storageSettings, error) {
+	return loadStorageSignerWithPassphrase(cfg, nil, true)
+}
+
+func loadStorageSignerWithPassphrase(cfg storageSettings, passphrase []byte, prompt bool) (storageSettings, error) {
 	if cfg.Provider == service.StorageSFTP {
 		key, err := os.ReadFile(cfg.PrivateKeyFile)
 		if err != nil {
@@ -180,7 +184,9 @@ func loadStorageSigner(cfg storageSettings) (storageSettings, error) {
 		}
 		cfg.SFTP.Signer, err = ssh.ParsePrivateKey(key)
 		var encrypted *ssh.PassphraseMissingError
-		if errors.As(err, &encrypted) && term.IsTerminal(int(os.Stdin.Fd())) {
+		if errors.As(err, &encrypted) && len(passphrase) > 0 {
+			cfg.SFTP.Signer, err = ssh.ParsePrivateKeyWithPassphrase(key, passphrase)
+		} else if encrypted != nil && prompt && term.IsTerminal(int(os.Stdin.Fd())) {
 			fmt.Fprint(os.Stderr, "SSH key passphrase: ")
 			passphrase, readErr := term.ReadPassword(int(os.Stdin.Fd()))
 			fmt.Fprintln(os.Stderr)

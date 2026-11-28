@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/devchux/freesync/internal/drive"
 	localhttp "github.com/devchux/freesync/internal/http"
 	"github.com/devchux/freesync/web"
 )
@@ -29,8 +30,14 @@ func runDashboard(args []string) error {
 		return errors.New("ui accepts only --port (0–65535)")
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	storage := &dashboardStorage{ctx: ctx, status: dashboardMountStatus{State: "idle", Supported: drive.MountSupported}}
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/dashboard/provider", dashboardProvider)
+	api.HandleFunc("POST /api/dashboard/test", storage.setup)
+	api.HandleFunc("POST /api/dashboard/mount", storage.setup)
+	api.HandleFunc("GET /api/dashboard/mount", storage.mountStatus)
 	api.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			http.Error(w, "Dashboard unavailable. Build Freesync with make build.", http.StatusServiceUnavailable)
@@ -43,8 +50,6 @@ func runDashboard(args []string) error {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	done := make(chan error, 1)
 	go func() { done <- server.Serve() }()
 	fmt.Printf("Freesync dashboard at http://%s\n", server.Addr())
@@ -53,7 +58,14 @@ func runDashboard(args []string) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		return server.Shutdown()
+		err := server.Shutdown()
+		storage.mu.Lock()
+		mountDone := storage.done
+		storage.mu.Unlock()
+		if mountDone != nil {
+			<-mountDone
+		}
+		return err
 	}
 }
 

@@ -1,49 +1,70 @@
-import { Field, FieldLabel, FieldGroup, FieldError } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
+import { useForm, type SubmitHandler } from "react-hook-form"
 import { Button } from "@/components/ui/button"
-import { useState, type FormEvent } from "react"
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import { toast } from "@/components/ui/toast"
-import { signIn } from "../api/session"
+import { useSignIn } from "../hooks/use-session"
+
+type SignInValues = { email: string; password: string }
 
 export function SignInForm({ onSuccess }: { onSuccess: () => void }) {
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState("")
+  const { mutateAsync: signIn, reset: resetMutation } = useSignIn()
+  const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm<SignInValues>({
+    defaultValues: { email: "", password: "" },
+  })
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (pending) return
-    const data = new FormData(event.currentTarget)
-    setPending(true)
-    setError("")
+  const submit: SubmitHandler<SignInValues> = async (credentials) => {
     try {
-      const signedIn = await signIn(String(data.get("email")), String(data.get("password")))
+      const signedIn = await signIn(credentials)
       if (!signedIn) {
-        setError("Check your email and password, then try again.")
+        setError("root", { message: "Check your email and password, then try again." })
         return
       }
       toast.add({ title: "Signed in" })
       onSuccess()
     } catch {
-      setError("Couldn’t sign in. Try again in a moment.")
+      setError("root", { message: "Couldn’t sign in. Try again in a moment." })
     } finally {
-      setPending(false)
+      resetMutation()
     }
   }
 
   return (
-    <form onSubmit={submit} className="flex max-w-sm flex-col gap-4">
+    <form noValidate onSubmit={handleSubmit(submit)} className="flex max-w-sm flex-col gap-4">
       <FieldGroup>
-        <Field>
+        <Field data-invalid={Boolean(errors.email)}>
           <FieldLabel htmlFor="sign-in-email">Email</FieldLabel>
-          <Input id="sign-in-email" name="email" type="email" autoComplete="username" required />
+          <Input
+            id="sign-in-email"
+            type="email"
+            autoComplete="username"
+            required
+            aria-invalid={Boolean(errors.email)}
+            aria-describedby={errors.email ? "sign-in-email-error" : undefined}
+            {...register("email", {
+              setValueAs: (value: string) => value.trim(),
+              required: "Enter your email address.",
+              pattern: { value: /^[^\s@]+@[^\s@]+$/, message: "Enter a valid email address." },
+            })}
+          />
+          {errors.email && <FieldError id="sign-in-email-error">{errors.email.message}</FieldError>}
         </Field>
-        <Field>
+        <Field data-invalid={Boolean(errors.password)}>
           <FieldLabel htmlFor="sign-in-password">Password</FieldLabel>
-          <Input id="sign-in-password" name="password" type="password" autoComplete="current-password" required />
+          <Input
+            id="sign-in-password"
+            type="password"
+            autoComplete="current-password"
+            required
+            aria-invalid={Boolean(errors.password)}
+            aria-describedby={errors.password ? "sign-in-password-error" : undefined}
+            {...register("password", { required: "Enter your password." })}
+          />
+          {errors.password && <FieldError id="sign-in-password-error">{errors.password.message}</FieldError>}
         </Field>
-        {error && <FieldError>{error}</FieldError>}
+        {errors.root && <FieldError>{errors.root.message}</FieldError>}
       </FieldGroup>
-      <Button className="self-start" type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</Button>
+      <Button className="self-start" type="submit" disabled={isSubmitting}>{isSubmitting ? "Signing in…" : "Sign in"}</Button>
     </form>
   )
 }

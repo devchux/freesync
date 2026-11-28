@@ -1,9 +1,8 @@
 import { Button } from "@/components/ui/button"
 import { Terminal } from "lucide-react"
-import { useEffect, useState } from "react"
 import { Card } from "@/components/ui/card"
 import { StatusMessage } from "@/components/ui/status-message"
-import { loadMode, modes, Workspace, type Mode } from "@/features/dashboard"
+import { useDashboardMode, modes, Workspace, type Mode } from "@/features/dashboard"
 import { DashboardLayout } from "./layouts/dashboard-layout"
 
 function DashboardNavigation({ mode }: { mode: Mode }) {
@@ -18,28 +17,7 @@ function DashboardNavigation({ mode }: { mode: Mode }) {
 }
 
 export function App() {
-  const [mode, setMode] = useState<Mode>()
-  const [failed, setFailed] = useState(false)
-  const [retry, setRetry] = useState(0)
-
-  useEffect(() => {
-    const request = new AbortController()
-    async function load() {
-      try {
-        const mode = await loadMode(request.signal)
-        if (!request.signal.aborted) setMode(mode)
-      } catch {
-        if (!request.signal.aborted) setFailed(true)
-      }
-    }
-    void load()
-    return () => request.abort()
-  }, [retry])
-
-  function retryLoad() {
-    setFailed(false)
-    setRetry((current) => current + 1)
-  }
+  const { data: mode, isError: failed, refetch } = useDashboardMode()
 
   return (
     <DashboardLayout title={mode && modes[mode].title} navigation={mode && <DashboardNavigation mode={mode} />}>
@@ -49,7 +27,7 @@ export function App() {
           <StatusMessage title={failed ? "Couldn’t load the dashboard" : "Loading dashboard…"} error={failed} loading={!failed}>
             {failed && "Retry to reconnect to FreeSync."}
           </StatusMessage>
-          {failed && <Button className="self-center" onClick={retryLoad}>Retry</Button>}
+          {failed && <Button className="self-center" onClick={() => void refetch()}>Retry</Button>}
         </Card>
       </>}
     </DashboardLayout>

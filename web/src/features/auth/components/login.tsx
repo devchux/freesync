@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { toast } from "@/components/ui/toast"
-import { useSignIn } from "../hooks/use-session"
+import { useSignIn } from "../hooks/session"
 
 type SignInValues = { email: string; password: string }
 

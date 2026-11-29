@@ -1,8 +1,7 @@
-package main
+package cli
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,55 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/database"
 	"golang.org/x/term"
 )
 
-type settings struct {
-	Folder   string          `json:"folder"`
-	Database database.Config `json:"database"`
-}
-
-func settingsPath() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "freesync", "settings.json"), nil
-}
-
-func readSettings(path string) (settings, error) {
-	var cfg settings
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return cfg, err
-	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return cfg, fmt.Errorf("read settings: %w", err)
-	}
-	cfg.Database.Type, err = database.ParseType(cfg.Database.Type)
-	return cfg, err
-}
-
-func writeSettings(path string, cfg any) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(dir, ".settings-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	writeErr := json.NewEncoder(file).Encode(cfg)
-	if err := errors.Join(writeErr, file.Close()); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
-}
-
-func promptSettings(input *os.File, output io.Writer) (settings, error) {
-	var cfg settings
+func promptSettings(input *os.File, output io.Writer) (config.Settings, error) {
+	var cfg config.Settings
 	reader := bufio.NewReader(input)
 	ask := func(label string, secret bool) (string, error) {
 		if _, err := fmt.Fprint(output, label); err != nil {
@@ -135,12 +92,12 @@ func promptSettings(input *os.File, output io.Writer) (settings, error) {
 }
 
 func runSetup(forcePrompt bool) error {
-	path, err := settingsPath()
+	path, err := config.SettingsPath()
 	if err != nil {
 		return err
 	}
 	if !forcePrompt {
-		cfg, err := readSettings(path)
+		cfg, err := config.ReadSettings(path)
 		if err == nil {
 			return start(cfg, defaultPort, defaultInterval, nil)
 		}
@@ -153,6 +110,6 @@ func runSetup(forcePrompt bool) error {
 		return fmt.Errorf("first-run setup needs a folder and database settings: %w", err)
 	}
 	return start(cfg, defaultPort, defaultInterval, func() error {
-		return writeSettings(path, cfg)
+		return config.WriteSettings(path, cfg)
 	})
 }

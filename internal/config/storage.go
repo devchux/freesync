@@ -1,0 +1,82 @@
+package config
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/devchux/freesync/internal/service"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type StorageSettings struct {
+	service.StorageConfig
+	PrivateKeyFile string `json:"privateKeyFile,omitempty"`
+}
+
+func StorageQueuePath(configDir string, cfg service.StorageConfig) string {
+	identity := cfg.Provider + "\x00" + cfg.S3.Bucket
+	if cfg.Provider == service.StorageAzureBlob {
+		identity = cfg.Provider + "\x00" + strings.TrimSuffix(cfg.AzureBlob.ServiceURL, "/") + "\x00" + cfg.AzureBlob.Container
+	}
+	return filepath.Join(configDir, "writes", fmt.Sprintf("%x", sha256.Sum256([]byte(identity))))
+}
+
+func LocalStoragePath(value string) (string, error) {
+	if suffix, ok := strings.CutPrefix(value, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		value = filepath.Join(home, suffix)
+	}
+	return filepath.Abs(value)
+}
+
+func LoadStorageSettings(path string) (StorageSettings, error) {
+	var cfg StorageSettings
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return cfg, errors.New("run freesync drive setup to connect a provider")
+	}
+	if err != nil {
+		return cfg, err
+	}
+	err = json.Unmarshal(data, &cfg)
+	return cfg, err
+}
+
+func LoadStorageSigner(cfg StorageSettings) (StorageSettings, error) {
+	return LoadStorageSignerWithPassphrase(cfg, nil, true)
+}
+
+func LoadStorageSignerWithPassphrase(cfg StorageSettings, passphrase []byte, prompt bool) (StorageSettings, error) {
+	if cfg.Provider == service.StorageSFTP {
+		key, err := os.ReadFile(cfg.PrivateKeyFile)
+		if err != nil {
+			return cfg, fmt.Errorf("read SSH key: %w", err)
+		}
+		cfg.SFTP.Signer, err = ssh.ParsePrivateKey(key)
+		var encrypted *ssh.PassphraseMissingError
+		if errors.As(err, &encrypted) && len(passphrase) > 0 {
+			cfg.SFTP.Signer, err = ssh.ParsePrivateKeyWithPassphrase(key, passphrase)
+		} else if encrypted != nil && prompt && term.IsTerminal(int(os.Stdin.Fd())) {
+			fmt.Fprint(os.Stderr, "SSH key passphrase: ")
+			passphrase, readErr := term.ReadPassword(int(os.Stdin.Fd()))
+			fmt.Fprintln(os.Stderr)
+			if readErr != nil {
+				return cfg, readErr
+			}
+			cfg.SFTP.Signer, err = ssh.ParsePrivateKeyWithPassphrase(key, passphrase)
+			clear(passphrase)
+		}
+		if err != nil {
+			return cfg, fmt.Errorf("load SSH key: %w", err)
+		}
+	}
+	return cfg, nil
+}

@@ -1,4 +1,4 @@
-package main
+package dashboard
 
 import (
 	"context"
@@ -33,12 +33,12 @@ func TestDashboardS3ConnectionTest(t *testing.T) {
 		{"loopback origin", "http://127.0.0.1:8385", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8385/api/dashboard/test",
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8385/api/direct/connections/test",
 				strings.NewReader(`{"settings":{"provider":"s3","s3":{"bucket":"test-bucket"}}}`))
 			req.Header.Set("Origin", tc.origin)
 			req.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
-			dashboard.setup(response, req)
+			dashboard.test(response, req)
 			if response.Code != tc.status {
 				t.Fatalf("got status %d, want %d", response.Code, tc.status)
 			}

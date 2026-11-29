@@ -1,4 +1,3 @@
-export { useDashboardMode } from "./hooks/use-dashboard-mode"
-export { Workspace } from "./components/workspace"
+export { useDashboardMode } from "./hooks/mode"
 export { modes } from "./modes"
 export type { Mode } from "./types"

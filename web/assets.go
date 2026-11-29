@@ -11,7 +11,8 @@ import (
 //go:embed dist
 var bundle embed.FS
 
-func assets() http.Handler {
+// Assets returns a handler for the embedded dashboard when available.
+func Assets() http.Handler {
 	files, err := fs.Sub(bundle, "dist")
 	if err != nil {
 		panic(err)

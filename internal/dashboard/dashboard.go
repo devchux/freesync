@@ -1,10 +1,9 @@
-package main
+package dashboard
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,40 +11,18 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/drive"
 	localhttp "github.com/devchux/freesync/internal/http"
-	"github.com/devchux/freesync/web"
+	"github.com/devchux/freesync/internal/route"
 )
 
-func runDashboard(args []string) error {
-	flags := flag.NewFlagSet("ui", flag.ContinueOnError)
-	port := flags.Int("port", 8385, "local dashboard port")
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
-		return err
-	}
-	if flags.NArg() != 0 || *port < 0 || *port > 65535 {
-		return errors.New("ui accepts only --port (0–65535)")
-	}
-
+func Run(port int) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	storage := &dashboardStorage{ctx: ctx, status: dashboardMountStatus{State: "idle", Supported: drive.MountSupported}}
-	api := http.NewServeMux()
-	api.HandleFunc("GET /api/dashboard/provider", dashboardProvider)
-	api.HandleFunc("POST /api/dashboard/test", storage.setup)
-	api.HandleFunc("POST /api/dashboard/mount", storage.setup)
-	api.HandleFunc("GET /api/dashboard/mount", storage.mountStatus)
-	api.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" {
-			http.Error(w, "Dashboard unavailable. Build Freesync with make build.", http.StatusServiceUnavailable)
-			return
-		}
-		http.NotFound(w, r)
-	})
-	server, err := localhttp.Listen(*port, web.Routes(web.DirectStorage, api))
+	api := route.Direct(dashboardProvider, storage.connections, storage.save, storage.test, storage.mount, storage.mountStatus)
+	server, err := localhttp.Listen(port, route.Dashboard(route.DirectStorage, api))
 	if err != nil {
 		return err
 	}
@@ -73,7 +50,7 @@ func runDashboard(args []string) error {
 func dashboardProvider(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	path, err := settingsPath()
+	path, err := config.SettingsPath()
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return

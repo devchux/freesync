@@ -1,4 +1,4 @@
-package main
+package dashboard
 
 import (
 	"context"
@@ -7,21 +7,24 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/devchux/freesync/internal/cache"
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/drive"
 	"github.com/devchux/freesync/internal/service"
 )
 
 type dashboardMountStatus struct {
-	State     string `json:"state"`
-	Location  string `json:"location,omitempty"`
-	Writable  bool   `json:"writable"`
-	Supported bool   `json:"supported"`
+	ConnectionID string `json:"connectionId,omitempty"`
+	State        string `json:"state"`
+	Location     string `json:"location,omitempty"`
+	Writable     bool   `json:"writable"`
+	Supported    bool   `json:"supported"`
 }
 
 type dashboardStorage struct {
@@ -45,16 +48,38 @@ func (d *dashboardStorage) mountStatus(w http.ResponseWriter, _ *http.Request) {
 	dashboardJSON(w, http.StatusOK, d.status)
 }
 
-func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request) {
+type setupAction uint8
+
+const (
+	testConnection setupAction = iota
+	saveConnection
+	mountConnection
+)
+
+func (d *dashboardStorage) test(w http.ResponseWriter, r *http.Request) {
+	d.setup(w, r, testConnection)
+}
+
+func (d *dashboardStorage) save(w http.ResponseWriter, r *http.Request) {
+	d.setup(w, r, saveConnection)
+}
+
+func (d *dashboardStorage) mount(w http.ResponseWriter, r *http.Request) {
+	d.setup(w, r, mountConnection)
+}
+
+func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action setupAction) {
 	// Restrict browser mutations to the dashboard's loopback origin.
 	if r.Header.Get("Origin") != "http://"+r.Host {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	var input struct {
-		Settings   storageSettings `json:"settings"`
-		Passphrase string          `json:"passphrase"`
-		Writable   bool            `json:"writable"`
+		Name         string                 `json:"name"`
+		ConnectionID string                 `json:"connectionId"`
+		Settings     config.StorageSettings `json:"settings"`
+		Passphrase   string                 `json:"passphrase"`
+		Writable     bool                   `json:"writable"`
 	}
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
@@ -63,6 +88,36 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	mount := action == mountConnection
+	save := action == saveConnection
+	if save {
+		input.Name = strings.TrimSpace(input.Name)
+		if input.Name == "" || len([]rune(input.Name)) > 80 || strings.EqualFold(input.Name, "Default connection") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	}
+	if input.ConnectionID != "" {
+		if !mount {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		path, err := config.SettingsPath()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		saved, err := readDashboardConnection(filepath.Dir(path), input.ConnectionID)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				w.WriteHeader(http.StatusNotFound)
+			} else {
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+			return
+		}
+		input.Settings = saved.Settings
+	}
 	passphrase := []byte(input.Passphrase)
 	defer clear(passphrase)
 	cfg, err := prepareDashboardStorage(input.Settings, passphrase)
@@ -70,7 +125,6 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	mount := r.URL.Path == "/api/dashboard/mount"
 	if mount {
 		if !drive.MountSupported {
 			w.WriteHeader(http.StatusNotImplemented)
@@ -83,7 +137,7 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		d.done = make(chan struct{})
-		d.status = dashboardMountStatus{State: "starting", Supported: true}
+		d.status = dashboardMountStatus{State: "starting", Supported: true, ConnectionID: input.ConnectionID}
 		d.mu.Unlock()
 	}
 	handedOff := false
@@ -103,6 +157,20 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
+	if save {
+		path, err := config.SettingsPath()
+		if err == nil {
+			err = saveDashboardConnection(filepath.Dir(path), savedDashboardConnection{input.Name, cfg})
+		}
+		if errors.Is(err, os.ErrExist) {
+			w.WriteHeader(http.StatusConflict)
+		} else if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+		} else {
+			w.WriteHeader(http.StatusCreated)
+		}
+		return
+	}
 	if !mount {
 		dashboardJSON(w, http.StatusOK, struct {
 			Writable bool `json:"writable"`
@@ -114,7 +182,7 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path, err := settingsPath()
+	path, err := config.SettingsPath()
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
@@ -122,27 +190,29 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request) {
 	configDir := filepath.Dir(path)
 	var writes *drive.WriteConfig
 	if input.Writable {
-		db, err := mountDatabaseConfig(path)
+		db, err := config.MountDatabaseConfig(path)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		writes = &drive.WriteConfig{SpoolDir: storageQueuePath(configDir, cfg.StorageConfig), Database: db}
+		writes = &drive.WriteConfig{SpoolDir: config.StorageQueuePath(configDir, cfg.StorageConfig), Database: db}
 	}
 	if err := ctx.Err(); err != nil {
 		w.WriteHeader(http.StatusRequestTimeout)
 		return
 	}
-	if err := writeSettings(filepath.Join(configDir, "storage.json"), cfg); err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
+	if input.ConnectionID == "" {
+		if err := config.WriteSettings(filepath.Join(configDir, "storage.json"), cfg); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 	}
 	handedOff = true
 	go func() {
 		err := drive.MountWithContext(d.ctx, store, writes, cache.Config{}, func(location string) {
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			d.status = dashboardMountStatus{State: "mounted", Location: location, Writable: writes != nil, Supported: true}
+			d.status = dashboardMountStatus{State: "mounted", ConnectionID: input.ConnectionID, Location: location, Writable: writes != nil, Supported: true}
 		})
 		if err != nil {
 			log.Printf("Direct storage mount: %v", err)
@@ -162,7 +232,7 @@ func (d *dashboardStorage) finishMount(state string) {
 	d.done = nil
 }
 
-func prepareDashboardStorage(cfg storageSettings, passphrase []byte) (storageSettings, error) {
+func prepareDashboardStorage(cfg config.StorageSettings, passphrase []byte) (config.StorageSettings, error) {
 	if cfg.Provider != service.StorageSFTP {
 		return cfg, nil
 	}
@@ -173,13 +243,13 @@ func prepareDashboardStorage(cfg storageSettings, passphrase []byte) (storageSet
 		cfg.SFTP.KnownHostsFile = "~/.ssh/known_hosts"
 	}
 	var err error
-	cfg.PrivateKeyFile, err = localStoragePath(cfg.PrivateKeyFile)
+	cfg.PrivateKeyFile, err = config.LocalStoragePath(cfg.PrivateKeyFile)
 	if err != nil {
 		return cfg, err
 	}
-	cfg.SFTP.KnownHostsFile, err = localStoragePath(cfg.SFTP.KnownHostsFile)
+	cfg.SFTP.KnownHostsFile, err = config.LocalStoragePath(cfg.SFTP.KnownHostsFile)
 	if err != nil {
 		return cfg, err
 	}
-	return loadStorageSignerWithPassphrase(cfg, passphrase, false)
+	return config.LoadStorageSignerWithPassphrase(cfg, passphrase, false)
 }

@@ -2,8 +2,8 @@ import { Copy } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 
-export function MountCommands({ direct }: { direct: boolean }) {
-  const setup = direct ? "freesync drive setup" : "freesync drive setup --backend managed --server URL --drive NAME --email ADDRESS"
+export function MountCommands() {
+  const setup = "freesync drive setup --backend managed --server URL --drive NAME --email ADDRESS"
 
   async function copy(command: string) {
     try {

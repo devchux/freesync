@@ -4,4 +4,5 @@ package web
 
 import "net/http"
 
-func assets() http.Handler { return nil }
+// Assets returns a handler for the embedded dashboard when available.
+func Assets() http.Handler { return nil }

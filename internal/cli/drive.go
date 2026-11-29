@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devchux/freesync/internal/cache"
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/database"
 	"github.com/devchux/freesync/internal/drive"
 	"github.com/devchux/freesync/internal/managed"
@@ -65,7 +66,7 @@ func runDrive(args []string) error {
 		if flags.NArg() != 0 {
 			return errors.New(driveUsage)
 		}
-		path, err := settingsPath()
+		path, err := config.SettingsPath()
 		if err != nil {
 			return err
 		}
@@ -82,7 +83,7 @@ func runDrive(args []string) error {
 		default:
 			return fmt.Errorf("unknown drive backend %q", cfg.Backend)
 		}
-		return writeSettings(filepath.Join(filepath.Dir(path), "drive.json"), cfg)
+		return config.WriteSettings(filepath.Join(filepath.Dir(path), "drive.json"), cfg)
 	default:
 		return errors.New(driveUsage)
 	}
@@ -106,7 +107,7 @@ func runDriveMount(args []string) error {
 	if flags.NArg() != 0 || *fallback < 0 || caches.DataTTL < 0 || caches.MetadataTTL < 0 {
 		return errors.New("mount requires non-negative cache durations and fallback bytes and no positional arguments")
 	}
-	path, err := settingsPath()
+	path, err := config.SettingsPath()
 	if err != nil {
 		return err
 	}
@@ -142,11 +143,11 @@ func runDriveMount(args []string) error {
 	var sqliteQueue string
 	switch cfg.Backend {
 	case "direct":
-		provider, err := loadStorageSettings(filepath.Join(configDir, "storage.json"))
+		provider, err := config.LoadStorageSettings(filepath.Join(configDir, "storage.json"))
 		if err != nil {
 			return err
 		}
-		provider, err = loadStorageSigner(provider)
+		provider, err = config.LoadStorageSigner(provider)
 		if err != nil {
 			return err
 		}
@@ -164,7 +165,7 @@ func runDriveMount(args []string) error {
 			defer cleanup()
 		}
 		remote = store
-		spool = storageQueuePath(configDir, provider.StorageConfig)
+		spool = config.StorageQueuePath(configDir, provider.StorageConfig)
 	case "managed":
 		if *fallback > 0 {
 			return errors.New("Cloudinary fallback requires a direct drive")
@@ -182,7 +183,7 @@ func runDriveMount(args []string) error {
 	}
 	var writes *drive.WriteConfig
 	if *writable {
-		db, err := mountDatabaseConfig(path)
+		db, err := config.MountDatabaseConfig(path)
 		if err != nil {
 			return err
 		}

@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"context"
@@ -15,11 +15,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/database"
 	"github.com/devchux/freesync/internal/managed"
 	"github.com/devchux/freesync/internal/route"
 	"github.com/devchux/freesync/internal/service"
-	"github.com/devchux/freesync/web"
 	"golang.org/x/term"
 )
 
@@ -145,7 +145,7 @@ func managedServer(action string, flags *flag.FlagSet, args []string) error {
 	if flags.NArg() != 0 {
 		return errors.New(driveUsage)
 	}
-	settings, err := settingsPath()
+	settingsFile, err := config.SettingsPath()
 	if err != nil {
 		return err
 	}
@@ -154,17 +154,17 @@ func managedServer(action string, flags *flag.FlagSet, args []string) error {
 		return err
 	}
 	if *dbPath == "" && backend == database.SQLite {
-		*dbPath = filepath.Join(filepath.Dir(settings), "managed.sqlite")
+		*dbPath = filepath.Join(filepath.Dir(settingsFile), "managed.sqlite")
 	}
 	dbConfig := database.Config{Type: backend, Address: *dbPath}
 	if *storageFile == "" {
-		*storageFile = filepath.Join(filepath.Dir(settings), "storage.json")
+		*storageFile = filepath.Join(filepath.Dir(settingsFile), "storage.json")
 	}
-	cfg, err := loadStorageSettings(*storageFile)
+	cfg, err := config.LoadStorageSettings(*storageFile)
 	if err != nil {
 		return err
 	}
-	cfg, err = loadStorageSigner(cfg)
+	cfg, err = config.LoadStorageSigner(cfg)
 	if err != nil {
 		return err
 	}
@@ -199,7 +199,7 @@ func managedServer(action string, flags *flag.FlagSet, args []string) error {
 	}
 	defer db.Close()
 	managedServer := &managed.Server{DB: db, DatabaseType: backend, Contents: contents, AdminToken: token}
-	handler := web.Routes(web.ManagedDrives, route.Managed(managedServer))
+	handler := route.Dashboard(route.ManagedDrives, route.Managed(managedServer))
 	server := &http.Server{Addr: listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {

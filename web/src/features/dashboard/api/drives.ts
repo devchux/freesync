@@ -40,3 +40,25 @@ export async function loadMembers(drive: string, signal: AbortSignal) {
   const { data } = await api.get<DriveMember[] | null>(driveURL(drive, "members"), { signal });
   return data ?? [];
 }
+
+export type DriveInviteLink = { email: string; writable: boolean };
+
+export async function loadInviteLinks(drive: string, signal: AbortSignal) {
+  const { data } = await api.get<DriveInviteLink[]>(driveURL(drive, "invite-links"), { signal });
+  return data;
+}
+
+export async function createInviteLink(drive: string, email: string, write: boolean) {
+  const { data } = await api.post<{ token: string }>(driveURL(drive, "invite-links"), undefined, { params: { email, write } });
+  const url = new URL(`/invite/${encodeURIComponent(drive)}`, window.location.origin);
+  url.hash = new URLSearchParams({ token: data.token }).toString();
+  return url.href;
+}
+
+export async function revokeInviteLink(drive: string, email: string) {
+  await api.delete(driveURL(drive, "invite-links"), { params: { email } });
+}
+
+export async function claimInviteLink(drive: string, token: string) {
+  await api.post(driveURL(drive, "claim-invite"), { token });
+}

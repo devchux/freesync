@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { isAxiosError } from "axios";
 import { OnboardingLayout } from "@/app/layouts/onboarding";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,9 @@ import { api } from "@/lib/axios";
 
 export function SignupPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const requested = location.state?.returnTo;
+  const returnTo = typeof requested === "string" && requested.startsWith("/invite/") ? requested : "/login";
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
@@ -33,7 +36,7 @@ export function SignupPage() {
     try {
       await api.post("/auth/signup", { fullName, email, password });
       toast.add({ title: "Account created. Sign in to continue." });
-      navigate("/login", { replace: true });
+      navigate(returnTo, { replace: true });
     } catch (cause) {
       const status = isAxiosError(cause) ? cause.response?.status : undefined;
       if (status === 409) {
@@ -70,7 +73,7 @@ export function SignupPage() {
         </fieldset>
       </form>
       <p className="mt-6 text-sm text-muted-foreground">
-        Already have an account? <Link to="/login" className="text-foreground underline">Sign in</Link>
+        Already have an account? <Link to={returnTo} className="text-foreground underline">Sign in</Link>
       </p>
     </OnboardingLayout>
   );

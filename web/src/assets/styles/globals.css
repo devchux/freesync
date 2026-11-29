@@ -132,7 +132,8 @@
   .dashboard-link {
     @apply flex min-h-10 items-center rounded-lg px-3 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground;
   }
-  .dashboard-link[aria-current="page"] {
+  .dashboard-link[aria-current="page"],
+  .dashboard-link[aria-current="location"] {
     @apply bg-sidebar-accent text-foreground;
   }
   .dashboard-link:focus-visible {

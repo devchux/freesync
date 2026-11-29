@@ -203,6 +203,52 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	response.Close()
+
+	const invitedEmail = "invitee@example.com"
+	params := url.Values{"email": {invitedEmail}, "write": {"true"}}
+	response, err = remote.Request(ctx, http.MethodPost, "invite-links", params, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invite struct{ Token string }
+	if err := json.NewDecoder(response).Decode(&invite); err != nil || invite.Token == "" {
+		t.Fatalf("expected invitation token: %v", err)
+	}
+	response.Close()
+	claim := func(client *managed.Client) error {
+		body, err := json.Marshal(invite)
+		if err != nil {
+			return err
+		}
+		response, err := client.Request(ctx, http.MethodPost, "claim-invite", nil, bytes.NewReader(body))
+		if err == nil {
+			response.Close()
+		}
+		return err
+	}
+	if err := claim(remote); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("an invitation accepted the wrong email: %v", err)
+	}
+	if err := managed.SignUp(ctx, server.LocalURL, "Invited User", invitedEmail, password); err != nil {
+		t.Fatal(err)
+	}
+	_, inviteeToken, err := managed.Login(ctx, server.LocalURL, invitedEmail, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invitee, err := managed.NewClient(server.LocalURL, "team", inviteeToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claim(invitee); err != nil {
+		t.Fatalf("the invited account could not accept the link: %v", err)
+	}
+	if err := claim(invitee); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("a used invite link was accepted again: %v", err)
+	}
+	if err := invitee.CheckAccess(ctx); err != nil || !invitee.WritableMount() {
+		t.Fatalf("the invited account did not receive write access: %v", err)
+	}
 	const contents = "File restored from the dashboard backup."
 	if err := remote.CommitWrite(ctx, "test.txt", "", "", false, strings.NewReader(contents)); err != nil {
 		t.Fatalf("could not seed a file for backup: %v", err)
@@ -382,6 +428,24 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 	n, err := remote.ReadRange(ctx, file, 0, data)
 	if err != nil || n != len(contents) || string(data) != contents {
 		t.Fatalf("restored file mismatch: %q (%d bytes, %v)", data, n, err)
+	}
+
+	host.mu.Lock()
+	host.cancel()
+	host.mu.Unlock()
+	host.wait()
+	restartCtx, stopRestart := context.WithCancel(ctx)
+	restarted := &localHost{ctx: restartCtx, dir: dir}
+	defer func() { stopRestart(); restarted.wait() }()
+	restarted.resume()
+	restarted.mu.Lock()
+	restartedStatus := restarted.status
+	restarted.mu.Unlock()
+	if restartedStatus.State != "running" {
+		t.Fatalf("sharing did not resume with the saved configuration: %+v", restartedStatus)
+	}
+	if _, _, err := managed.Login(ctx, restartedStatus.LocalURL, email, password); err != nil {
+		t.Fatalf("the resumed host did not use the saved database: %v", err)
 	}
 }
 

@@ -8,12 +8,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/database"
 	"github.com/devchux/freesync/internal/hosting"
 	"github.com/devchux/freesync/internal/managed"
@@ -29,9 +31,16 @@ type hostSettings struct {
 }
 
 type hostStatus struct {
-	State     string `json:"state"`
-	LocalURL  string `json:"localUrl,omitempty"`
-	PublicURL string `json:"publicUrl,omitempty"`
+	State     string        `json:"state"`
+	LocalURL  string        `json:"localUrl,omitempty"`
+	PublicURL string        `json:"publicUrl,omitempty"`
+	Error     string        `json:"error,omitempty"`
+	Setup     *hostSettings `json:"setup,omitempty"`
+}
+
+type savedHost struct {
+	Enabled  bool         `json:"enabled"`
+	Settings hostSettings `json:"settings"`
 }
 
 type localHost struct {
@@ -42,12 +51,22 @@ type localHost struct {
 	server *hosting.Server
 	cancel context.CancelFunc
 	done   chan struct{}
+	saved  *savedHost
 }
 
 func (h *localHost) snapshot(w http.ResponseWriter, _ *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	dashboardJSON(w, http.StatusOK, h.status)
+	status := h.status
+	if h.saved != nil {
+		setup := h.saved.Settings
+		setup.Passphrase = ""
+		if setup.Database.Type != database.SQLite {
+			setup.Database.Address = ""
+		}
+		status.Setup = &setup
+	}
+	dashboardJSON(w, http.StatusOK, status)
 }
 
 func (h *localHost) begin(state string) bool {
@@ -61,11 +80,11 @@ func (h *localHost) begin(state string) bool {
 	return true
 }
 
-func (h *localHost) finish(state string) {
+func (h *localHost) finish(status hostStatus) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.server, h.cancel = nil, nil
-	h.status = hostStatus{State: state}
+	h.status = status
 	close(h.done)
 	h.done = nil
 }
@@ -111,55 +130,116 @@ func (h *localHost) start(w http.ResponseWriter, r *http.Request) {
 		}
 		settings.PublicURL = strings.TrimRight(u.String(), "/")
 	}
+	h.mu.Lock()
+	if settings.Database.Address == "" && h.saved != nil && settings.Database.Type == h.saved.Settings.Database.Type {
+		settings.Database.Address = h.saved.Settings.Database.Address
+	}
+	h.mu.Unlock()
 	if err := settings.configureDatabase(h.dir, false); err != nil {
 		http.Error(w, "Check the database type and enter a connection string if required.", http.StatusBadRequest)
 		return
 	}
-	if !h.begin("starting") {
-		http.Error(w, "A host operation is already running", http.StatusConflict)
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(65 * time.Second))
+	if failure := h.enable(r.Context(), settings, true); failure != nil {
+		http.Error(w, failure.message, failure.status)
 		return
 	}
-	handedOff := false
+	h.mu.Lock()
+	state := h.status
+	h.mu.Unlock()
+	dashboardJSON(w, http.StatusAccepted, state)
+}
+
+type hostFailure struct {
+	status  int
+	message string
+}
+
+func (h *localHost) settingsPath() string {
+	return filepath.Join(h.dir, "sharing.json")
+}
+
+func (h *localHost) resume() {
+	data, err := os.ReadFile(h.settingsPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	var saved savedHost
+	if err != nil || json.Unmarshal(data, &saved) != nil {
+		h.mu.Lock()
+		if h.done == nil {
+			h.status = hostStatus{State: "error", Error: "Couldn’t read saved sharing settings. Review the settings and enable sharing again."}
+		}
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Lock()
+	if h.saved != nil || h.done != nil {
+		h.mu.Unlock()
+		return
+	}
+	h.saved = &saved
+	if saved.Enabled {
+		h.done = make(chan struct{})
+		h.status = hostStatus{State: "starting"}
+	}
+	h.mu.Unlock()
+	if saved.Enabled {
+		h.enable(h.ctx, saved.Settings, false)
+	}
+}
+
+func (h *localHost) enable(ctx context.Context, settings hostSettings, persist bool) (failure *hostFailure) {
+	if persist && !h.begin("starting") {
+		return &hostFailure{http.StatusConflict, "A host operation is already running"}
+	}
 	defer func() {
-		if !handedOff {
-			h.finish("idle")
+		if failure != nil {
+			status := hostStatus{State: "idle"}
+			if !persist {
+				status = hostStatus{State: "error", Error: failure.message}
+			}
+			h.finish(status)
 		}
 	}()
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(65 * time.Second))
 	contents, err := settings.storage(ctx, h.dir)
 	if err == nil {
 		_, err = contents.List(ctx, "")
 	}
 	if err != nil {
-		http.Error(w, "Couldn’t access storage. Check the connection and credentials", http.StatusUnprocessableEntity)
-		return
+		return &hostFailure{http.StatusUnprocessableEntity, "Couldn’t access storage. Check the storage connection and enter the SSH key passphrase if required."}
 	}
 	srv, err := hosting.Open(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(settings.Port)), settings.Database, contents)
+	if errors.Is(err, hosting.ErrListen) {
+		return &hostFailure{http.StatusUnprocessableEntity, "Couldn’t listen on the local port. Choose a different port and try again."}
+	}
 	if err != nil {
-		if errors.Is(err, hosting.ErrListen) {
-			http.Error(w, "Couldn’t listen on the local port. Choose a different port and try again.", http.StatusUnprocessableEntity)
-		} else {
-			http.Error(w, "Couldn’t open or initialize the database. Check its address and permissions.", http.StatusUnprocessableEntity)
+		return &hostFailure{http.StatusUnprocessableEntity, "Couldn’t open or initialize the database. Check its address and permissions."}
+	}
+	settings.Passphrase = ""
+	saved := savedHost{Enabled: true, Settings: settings}
+	if persist {
+		if err := config.WriteSettings(h.settingsPath(), saved); err != nil {
+			_ = srv.Close()
+			return &hostFailure{http.StatusInternalServerError, "Couldn’t save sharing settings. Check the FreeSync settings directory permissions."}
 		}
-		return
 	}
 	run, stop := context.WithCancel(h.ctx)
 	state := hostStatus{State: "running", LocalURL: "http://" + srv.Addr(), PublicURL: settings.PublicURL}
 	h.mu.Lock()
-	h.server, h.cancel, h.status = srv, stop, state
+	h.server, h.cancel, h.status, h.saved = srv, stop, state, &saved
 	h.mu.Unlock()
-	handedOff = true
 	go func() {
 		defer stop()
-		state := "idle"
+		state := hostStatus{State: "idle"}
 		if err := srv.Run(run); err != nil {
-			state = "error"
+			state = hostStatus{State: "error", Error: "Sharing stopped unexpectedly. Review the settings and enable it again."}
 		}
 		h.finish(state)
 	}()
-	dashboardJSON(w, http.StatusAccepted, state)
+	return nil
 }
 
 func (h *localHost) stop(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +248,19 @@ func (h *localHost) stop(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.saved != nil && h.saved.Enabled {
+		if h.status.State == "starting" {
+			http.Error(w, "Wait for sharing to finish starting before disabling it.", http.StatusConflict)
+			return
+		}
+		saved := *h.saved
+		saved.Enabled = false
+		if err := config.WriteSettings(h.settingsPath(), saved); err != nil {
+			http.Error(w, "Couldn’t save sharing settings. Check the FreeSync settings directory permissions.", http.StatusInternalServerError)
+			return
+		}
+		h.saved = &saved
+	}
 	if h.status.State == "running" {
 		h.status.State = "stopping"
 		h.cancel()
@@ -235,7 +328,7 @@ func (h *localHost) restore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Stop the local server before restoring", http.StatusConflict)
 		return
 	}
-	defer h.finish("idle")
+	defer h.finish(hostStatus{State: "idle"})
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	reader, err := r.MultipartReader()
 	if err != nil {

@@ -6,6 +6,7 @@ import { StatusMessage } from "@/components/ui/status";
 import { DashboardLayout } from "../layouts/dashboard";
 import { ManagedDrivesPage } from "../pages/dashboard/drives";
 import { OnboardingLayout } from "../layouts/onboarding";
+import { InvitePage } from "../pages/onboarding/invite";
 import { LoginPage } from "../pages/onboarding/login";
 import { AuthorizeMountPage } from "../pages/onboarding/authorize";
 import { SignupPage } from "../pages/onboarding/signup";
@@ -41,6 +42,7 @@ export function ManagedDashboardRoutes() {
           element={<LoginPage onSuccess={() => void refresh()} />}
         />
         <Route path="/authorize" element={<AuthorizeMountPage signedIn={false} onSignIn={() => void refresh()} />} />
+        <Route path="/invite/:drive" element={<InvitePage />} />
         <Route path="/signup" element={<SignupPage />} />
         <Route path="*" element={<Navigate replace to="/login" />} />
       </Routes>
@@ -59,6 +61,7 @@ export function ManagedDashboardRoutes() {
           <ManagedDrivesPage />
         </DashboardLayout>
       } />
+      <Route path="/invite/:drive" element={<InvitePage />} />
       <Route path="/authorize" element={<AuthorizeMountPage signedIn onSignIn={() => void refresh()} />} />
       <Route path="*" element={<Navigate replace to="/" />} />
     </Routes>

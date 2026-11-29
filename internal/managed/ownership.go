@@ -117,7 +117,19 @@ func (s *Server) manageMembers(w http.ResponseWriter, r *http.Request, drive, ow
 		return fs.ErrInvalid
 	}
 	if action == "revoke" {
-		return queries.DeleteManagedGrant(ctx, drive, id)
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		email, _ := emailAddress(r.URL.Query().Get("email"))
+		if _, err := tx.ExecContext(ctx, s.inviteSQL("DELETE FROM managed_invite_links WHERE drive = $1 AND email = $2"), drive, email); err != nil {
+			return err
+		}
+		if err := database.NewManagedQueries(tx, s.DatabaseType).DeleteManagedGrant(ctx, drive, id); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	writable := permission(r.URL.Query().Get("write") == "true")
 	if action == "grant" {

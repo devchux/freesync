@@ -107,6 +107,10 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 		s.accountError(w, err)
 		return
 	}
+	if action == "claim-invite" && r.Method == http.MethodPost {
+		s.respondError(w, s.claimInvite(r, drive, account))
+		return
+	}
 	if action == "create" && r.Method == http.MethodPost {
 		s.respondError(w, s.createDrive(ctx, drive, account.ID))
 		return
@@ -123,6 +127,13 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 	}
 	owner := ownerID == account.ID
 	switch action {
+	case "invite-links":
+		if !owner {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		s.respondError(w, s.inviteLinks(w, r, drive, account))
+		return
 	case "invite", "grant", "revoke", "members", "history":
 		if !owner {
 			w.WriteHeader(http.StatusForbidden)

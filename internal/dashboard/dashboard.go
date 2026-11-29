@@ -32,6 +32,13 @@ func Run(port int) error {
 		return err
 	}
 
+	resume := make(chan struct{})
+	go func() {
+		defer close(resume)
+		host.resume()
+	}()
+	defer func() { stop(); <-resume }()
+
 	done := make(chan error, 1)
 	go func() { done <- server.Serve() }()
 	fmt.Printf("Freesync dashboard at http://%s\n", server.Addr())

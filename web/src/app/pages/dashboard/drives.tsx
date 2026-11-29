@@ -1,6 +1,7 @@
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
+import { useLocation } from "react-router-dom"
 import { useState } from "react"
 import { toast } from "@/components/ui/toast"
 import { ChevronDown, RefreshCw } from "lucide-react"
@@ -14,7 +15,8 @@ import { MountCommands } from "@/features/dashboard/components/commands"
 
 export function ManagedDrivesPage() {
   const { inventory, refresh, markSignedOut } = useManagedDrives()
-  const [query, setQuery] = useState("")
+  const { state } = useLocation()
+  const [query, setQuery] = useState(typeof state?.drive === "string" ? state.drive : "")
   const { mutateAsync: signOut, isPending: signingOut } = useSignOut()
   async function handleSignOut() {
     try {

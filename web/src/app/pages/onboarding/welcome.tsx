@@ -38,7 +38,7 @@ export function WelcomePage({ hasConnections }: { hasConnections: boolean }) {
             })}
           >
             <Server aria-hidden="true" />
-            Open a FreeSync server
+            Join a workspace
             <ArrowRight aria-hidden="true" className="ms-auto" />
           </Link>
           <Link to="/settings/sharing" className={buttonVariants({
@@ -49,6 +49,7 @@ export function WelcomePage({ hasConnections }: { hasConnections: boolean }) {
             Set up sharing
             <ArrowRight aria-hidden="true" className="ms-auto" />
           </Link>
+          <Link to="/connections" className="mt-2 text-sm underline underline-offset-4">Continue to FreeSync</Link>
         </div>
       </div>
     </main>

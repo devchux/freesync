@@ -144,7 +144,7 @@ On writable mounts, the terminal reports uploads as pending, uploading, committe
 
 A FreeSync server provides per-drive sharing and revision checks. It stores metadata and permissions in SQLite, PostgreSQL, or MySQL and uses the existing storage service for file contents. Run one server per managed database and configure a dedicated bucket, container, or storage root with `freesync drive setup`. The server stores internal objects under `.freesync-managed/`.
 
-Run `freesync drive serve`. SQLite is the default. To use PostgreSQL or MySQL, pass `--db-type postgres` or `--db-type mysql` and `--db CONNECTION_STRING` to `serve` and `restore`. The server listens on loopback by default. To connect from other computers, put it behind an HTTPS reverse proxy that preserves the public Host header and pass `--server https://drive.example.com` to client commands.
+Run `freesync drive serve`. SQLite is the default. To use PostgreSQL or MySQL, pass `--db-type postgres` or `--db-type mysql` and `--db CONNECTION_STRING` to `serve` and `restore`. The server listens on loopback by default. If you enable sharing in the local dashboard, FreeSync saves the configuration and resumes sharing the next time that dashboard starts. Disable sharing to keep it off across restarts. An encrypted SSH private key can require its passphrase again after restart. To connect from other computers, put it behind an HTTPS reverse proxy that preserves the public Host header and pass `--server https://drive.example.com` to client commands.
 
 Users sign up with a full name, email address, and password. The account that creates a drive owns it and can invite registered users, set their read or write access, and revoke access. An invitee signs in to accept the invitation.
 
@@ -158,7 +158,7 @@ freesync drive mount --backend managed --drive team --email bob@example.com --wr
 
 Bob must sign up before Alice invites him. FreeSync prompts for the password in the terminal. For read-only access, omit `--write` from both `invite` and `mount`. To revoke Bob's access, Alice runs `freesync drive revoke --drive team --email alice@example.com --member bob@example.com`.
 
-Email addresses identify accounts on this server. The server does not send email verification messages or invitations.
+Email addresses identify accounts on this server. The server does not send email verification messages or invitations. In the shared-drive dashboard, owners can create a single-use invite link for a specific email address and send it themselves. The recipient can create an account before accepting. Links expire after seven days and are not carried into a restored server.
 
 Writable managed mounts can create and remove empty directories and rename directory trees to unused paths. A rename moves current files in a single metadata transaction. Retained versions stay at their original paths.
 

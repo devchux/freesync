@@ -44,9 +44,13 @@ func Open(ctx context.Context, listen string, cfg database.Config, contents mana
 
 func (s *Server) Addr() string { return s.listener.Addr().String() }
 
+// Close releases a listener and database before Run has started.
+func (s *Server) Close() error {
+	return errors.Join(s.listener.Close(), s.closeDB())
+}
+
 func (s *Server) Run(ctx context.Context) error {
-	defer s.closeDB()
-	defer s.listener.Close()
+	defer s.Close()
 	maintenance, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

@@ -75,12 +75,7 @@ export function SharedMountPage() {
         </fieldset>
       </form>
       {error && <FieldError>{error}</FieldError>}
-      <p className="text-sm text-muted-foreground">
-        To view your drives and invitations, <Link to="/server?from=mount" className="text-foreground underline underline-offset-4">open a FreeSync server</Link>.
-      </p>
-      <p className="text-sm text-muted-foreground">
-        To share drives from this computer, <Link to="/settings/sharing" className="text-foreground underline underline-offset-4">set up sharing</Link>.
-      </p>
+      <Link to="/shared" className="text-sm underline underline-offset-4">Back to Shared drives</Link>
     </section>
   );
 }

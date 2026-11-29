@@ -26,9 +26,9 @@ func Dashboard(mode Mode, api http.Handler) http.Handler {
 			}{Mode: mode})
 		})
 		mux.Handle("GET /{$}", dashboard)
-		paths := []string{"/login", "/signup", "/authorize"}
+		paths := []string{"/login", "/signup", "/authorize", "/invite/{drive}"}
 		if mode == DirectStorage {
-			paths = []string{"/welcome", "/server", "/setup", "/connections", "/settings", "/host", "/mount"}
+			paths = []string{"/welcome", "/server", "/setup", "/connections", "/shared", "/settings", "/settings/sharing", "/host", "/mount"}
 		}
 		for _, path := range paths {
 			mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {

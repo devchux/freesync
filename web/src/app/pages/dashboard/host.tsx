@@ -1,5 +1,4 @@
-import { useState, type FormEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
@@ -10,18 +9,27 @@ import { api } from "@/lib/axios";
 import { localAPI, localError } from "@/features/dashboard/api/local";
 import type { SavedConnection } from "@/features/dashboard/api/storage";
 
-type HostStatus = { state: string; localUrl?: string; publicUrl?: string };
+import { useHostStatus } from "@/features/dashboard/hooks/host";
 
 export function HostPage({ connections }: { connections: SavedConnection[] }) {
-  const host = useQuery({
-    queryKey: ["local", "host"],
-    queryFn: async ({ signal }) => (await api.get<HostStatus>(`${localAPI}/host`, { signal })).data,
-    refetchInterval: 1500,
-  });
+  const host = useHostStatus();
   const [restoring, setRestoring] = useState(false);
   const [database, setDatabase] = useState("sqlite");
   const [address, setAddress] = useState("");
   const [connection, setConnection] = useState(connections[0]?.id ?? "");
+  const [port, setPort] = useState("8484");
+  const [publicUrl, setPublicUrl] = useState("");
+  const setupLoaded = useRef(false);
+  const setup = host.data?.setup;
+  useEffect(() => {
+    if (!setup || setupLoaded.current) return;
+    setupLoaded.current = true;
+    if (connections.some(({ id }) => id === setup.connectionId)) setConnection(setup.connectionId);
+    setDatabase(setup.database.type);
+    setAddress(setup.database.address ?? "");
+    setPort(String(setup.port));
+    setPublicUrl(setup.publicUrl);
+  }, [connections, setup]);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -120,7 +128,7 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
               <p className="text-sm text-muted-foreground">Shared drives are available on this computer. Set up an HTTPS reverse proxy and a sharing address to let people join from elsewhere.</p>
             )}
             <div className="flex flex-wrap gap-3">
-              <a href={host.data?.publicUrl || host.data?.localUrl} className={buttonVariants()}>Open shared drives</a>
+              <a href={host.data?.localUrl || host.data?.publicUrl} className={buttonVariants()}>Open shared drives</a>
               <Button type="button" variant="outline" onClick={() => void stop()}>Disable sharing</Button>
             </div>
           </section>
@@ -142,7 +150,7 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
       {state && !idle && state !== "running" && (
         <StatusMessage loading title={state === "starting" ? "Enabling sharing…" : state === "restoring" ? "Restoring backup…" : "Disabling sharing…"} />
       )}
-      {state === "error" && <FieldError>Sharing stopped unexpectedly. Check the settings and enable it again.</FieldError>}
+      {state === "error" && <FieldError>{host.data?.error || "Sharing stopped unexpectedly. Check the settings and enable it again."}</FieldError>}
       {idle && connections.length === 0 && (
         <p className="text-sm">First, <Link className="underline" to="/setup?next=sharing">connect storage</Link> for shared drives.</p>
       )}
@@ -155,7 +163,7 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
               <NativeSelect id="host-storage" value={connection} required onChange={(event) => setConnection(event.target.value)}>
                 {connections.map((item) => <NativeSelectOption key={item.id} value={item.id}>{item.name}</NativeSelectOption>)}
               </NativeSelect>
-              <Link className="self-start text-sm underline underline-offset-4" to="/settings">Add a storage connection in Settings</Link>
+              <Link className="self-start text-sm underline underline-offset-4" to="/connections">Manage storage connections</Link>
             </Field>
             {selected?.provider === "sftp" && <Field>
               <FieldLabel htmlFor="host-secret">SSH key passphrase (if required)</FieldLabel>
@@ -169,7 +177,7 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
             ) : (
               <Field>
                 <FieldLabel htmlFor="host-public">Sharing address (optional)</FieldLabel>
-                <Input id="host-public" name="publicUrl" type="url" placeholder="https://drives.example.com" />
+                <Input id="host-public" name="publicUrl" type="url" value={publicUrl} onChange={(event) => setPublicUrl(event.target.value)} placeholder="https://drives.example.com" />
                 <p className="text-sm text-muted-foreground">Enter the HTTPS address of your reverse proxy if people will join from another computer.</p>
               </Field>
             )}
@@ -190,12 +198,13 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
                 <Field>
                   <FieldLabel htmlFor="host-address">{database === "sqlite" ? "Database file path" : "Database connection string"}</FieldLabel>
                   <Input id="host-address" name="address" value={address} onChange={(event) => setAddress(event.target.value)} type={database === "sqlite" ? "text" : "password"}
-                    required={restoring || database !== "sqlite"} placeholder={database === "sqlite" && !restoring ? "Use the default path" : undefined} />
+                    required={restoring || (database !== "sqlite" && setup?.database.type !== database)}
+                    placeholder={restoring ? undefined : database === "sqlite" ? "Use the default path" : setup?.database.type === database ? "Use the saved connection string" : undefined} />
                 </Field>
                 {!restoring && (
                   <Field>
                     <FieldLabel htmlFor="host-port">Local port</FieldLabel>
-                    <Input id="host-port" name="port" type="number" min={0} max={65535} defaultValue={8484} required />
+                    <Input id="host-port" name="port" type="number" min={0} max={65535} value={port} onChange={(event) => setPort(event.target.value)} required />
                   </Field>
                 )}
               </div>

@@ -3,6 +3,7 @@ package hosting
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"time"
@@ -19,6 +20,9 @@ type Server struct {
 	closeDB  func() error
 }
 
+// ErrListen identifies a failure to bind the local server port.
+var ErrListen = errors.New("listen for managed drives")
+
 func Open(ctx context.Context, listen string, cfg database.Config, contents managed.Contents) (*Server, error) {
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
@@ -26,7 +30,7 @@ func Open(ctx context.Context, listen string, cfg database.Config, contents mana
 	}
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrListen, err)
 	}
 	db, err := database.Open(ctx, cfg)
 	if err != nil {

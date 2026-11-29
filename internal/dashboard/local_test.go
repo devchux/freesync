@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -157,7 +158,21 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 		Database:     database.Config{Type: database.SQLite, Address: filepath.Join(dir, "host.sqlite")},
 		PublicURL:    "https://drives.example.com",
 	}
-	jsonRequest("POST", "/api/local/host/test", settings, 204)
+	unavailable := settings
+	unavailable.ConnectionID = "missing"
+	if body := jsonRequest("POST", "/api/local/host", unavailable, 422); !strings.Contains(string(body), "access storage") {
+		t.Fatalf("expected a storage error, got %s", body)
+	}
+	invalidDatabase := settings
+	invalidDatabase.Database.Address = dir
+	if body := jsonRequest("POST", "/api/local/host", invalidDatabase, 422); !strings.Contains(string(body), "initialize the database") {
+		t.Fatalf("expected a database error, got %s", body)
+	}
+	busyPort := settings
+	busyPort.Port = ui.Listener.Addr().(*net.TCPAddr).Port
+	if body := jsonRequest("POST", "/api/local/host", busyPort, 422); !strings.Contains(string(body), "different port") {
+		t.Fatalf("expected a port error, got %s", body)
+	}
 	startHost := func(settings hostSettings) hostStatus {
 		t.Helper()
 		var status hostStatus

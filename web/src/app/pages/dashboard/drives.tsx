@@ -3,12 +3,11 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { useState } from "react"
 import { toast } from "@/components/ui/toast"
-import { RefreshCw, Terminal } from "lucide-react"
+import { ChevronDown, RefreshCw } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { StatusMessage } from "@/components/ui/status"
 import { useSignOut } from "@/features/auth"
 import { useManagedDrives } from "@/features/dashboard/hooks/drives"
-import { modes } from "@/features/dashboard/modes"
 import { InventoryTable } from "@/features/dashboard/components/inventory"
 import { CreateDrive } from "@/features/dashboard/components/create"
 import { MountCommands } from "@/features/dashboard/components/commands"
@@ -17,7 +16,6 @@ export function ManagedDrivesPage() {
   const { inventory, refresh, markSignedOut } = useManagedDrives()
   const [query, setQuery] = useState("")
   const { mutateAsync: signOut, isPending: signingOut } = useSignOut()
-  const { description } = modes.managed
   async function handleSignOut() {
     try {
       await signOut()
@@ -35,10 +33,7 @@ export function ManagedDrivesPage() {
   return (
     <>
       <header className="dashboard-heading" data-enter>
-        <div>
-          <h1>Drive overview</h1>
-          <p>{description}</p>
-        </div>
+        <h1>Shared drives</h1>
         {inventory.state === "ready" && (
           <Button variant="outline" onClick={() => void handleSignOut()} disabled={signingOut}>
             {signingOut ? "Signing out…" : "Sign out"}
@@ -63,7 +58,7 @@ export function ManagedDrivesPage() {
         </div>
       )}
 
-      <div className="dashboard-panels">
+      <div className="grid gap-5">
         <section id="inventory" aria-labelledby="inventory-heading" className="min-w-0 scroll-mt-5">
           <Card className="dashboard-panel">
             <CardHeader>
@@ -95,15 +90,16 @@ export function ManagedDrivesPage() {
           </Card>
         </section>
 
-        <section id="setup" aria-labelledby="setup-heading" className="min-w-0 scroll-mt-5">
-          <Card className="dashboard-panel">
-            <CardHeader>
-              <CardTitle><h2 id="setup-heading" className="dashboard-panel-title"><Terminal aria-hidden="true" className="size-5" />Mount setup</h2></CardTitle>
-              <CardDescription>Open the local FreeSync dashboard before mounting. If it uses a custom port, choose Mount shared drive from that dashboard.</CardDescription>
-            </CardHeader>
-            <CardContent><MountCommands /></CardContent>
-          </Card>
-        </section>
+        <details className="group rounded-lg border">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
+            Mounting help
+            <ChevronDown aria-hidden="true" className="size-4 shrink-0 group-open:rotate-180" />
+          </summary>
+          <div className="grid gap-3 px-4 pb-4 text-sm">
+            <p className="text-muted-foreground">If your local dashboard uses a custom port, open it and choose Mount shared drive. To mount from the terminal, use these commands.</p>
+            <MountCommands />
+          </div>
+        </details>
       </div>
     </>
   )

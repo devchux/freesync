@@ -27,7 +27,7 @@ export function DashboardLayout({
         )}
       </aside>
       <div className="dashboard-workspace">
-        {title && <header className="dashboard-topbar">{title}</header>}
+        <header className="dashboard-topbar">{title ?? "Dashboard"}</header>
         <main id="dashboard-main" tabIndex={-1} className="dashboard-main">
           {children}
         </main>

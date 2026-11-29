@@ -203,10 +203,6 @@
     @apply break-words text-xl font-semibold tracking-tight tabular-nums;
   }
 
-  .dashboard-panels {
-    @apply grid items-start gap-5;
-  }
-
   .dashboard-panel {
     --card-spacing: 1.25rem;
   }
@@ -241,10 +237,6 @@
   @media (min-width: 75rem) {
     .dashboard-shell {
       @apply grid grid-cols-[14rem_minmax(0,1fr)];
-    }
-
-    .dashboard-panels {
-      grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
     }
   }
 

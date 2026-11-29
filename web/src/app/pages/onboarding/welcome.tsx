@@ -41,12 +41,12 @@ export function WelcomePage({ hasConnections }: { hasConnections: boolean }) {
             Open a FreeSync server
             <ArrowRight aria-hidden="true" className="ms-auto" />
           </Link>
-          <Link to="/host" className={buttonVariants({
+          <Link to="/settings/sharing" className={buttonVariants({
             variant: "outline",
             className: "min-h-12 justify-start gap-3 rounded-xl px-4",
           })}>
             <ServerCog aria-hidden="true" />
-            Host a FreeSync server
+            Set up sharing
             <ArrowRight aria-hidden="true" className="ms-auto" />
           </Link>
         </div>

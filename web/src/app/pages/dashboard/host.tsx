@@ -1,8 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { OnboardingLayout } from "@/app/layouts/onboarding";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/select";
@@ -34,7 +33,6 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
-    const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
     const settings = {
       connectionId: connection,
       passphrase: String(values.get("passphrase") ?? ""),
@@ -57,10 +55,7 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
         body.append("archive", archive);
         await api.post(`${localAPI}/host/restore`, body);
         setRestoring(false);
-        setMessage("Backup restored. Start the server with the restored storage connection and database.");
-      } else if (action === "test") {
-        await api.post(`${localAPI}/host/test`, settings);
-        setMessage("Storage and database are accessible.");
+        setMessage("Backup restored. Enable sharing with the restored storage connection and database.");
       } else {
         await api.post(`${localAPI}/host`, settings);
       }
@@ -100,39 +95,56 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
       await api.delete(`${localAPI}/host`);
       await host.refetch();
     } catch (cause) {
-      setError(localError(cause, "Couldn’t stop the server. Try again."));
+      setError(localError(cause, "Couldn’t disable sharing. Try again."));
     }
   }
 
   return (
-    <OnboardingLayout>
-      <h1 className="text-3xl font-semibold tracking-tight">Host a FreeSync server</h1>
-      <p className="mb-8 mt-2 text-sm text-muted-foreground">Run shared drives on this computer using a dedicated storage connection.</p>
-      {host.isError && <StatusMessage error title="Couldn’t check the server">FreeSync will retry automatically.</StatusMessage>}
-      {state === "running" && (
-        <div className="grid gap-4">
-          <StatusMessage title="Server running" />
-          <p className="text-sm">Local address <a className="break-all underline" href={host.data?.localUrl}>{host.data?.localUrl}</a></p>
-          {host.data?.publicUrl
-            ? <p className="text-sm">Join address <a className="break-all underline" href={host.data?.publicUrl}>{host.data?.publicUrl}</a></p>
-            : <p className="text-sm text-muted-foreground">To let people on other computers join, put the server behind an HTTPS reverse proxy.</p>}
-          <p className="text-sm text-muted-foreground">To back up from the CLI, download a token and save it securely. Generating a token replaces the previous one.</p>
-          <div className="flex flex-wrap gap-3">
-            <Button type="button" variant="outline" disabled={pending} onClick={() => void downloadBackupToken()}>
-              Generate backup token
-            </Button>
-            <form action={`${localAPI}/host/backup`} method="post">
-              <Button type="submit" variant="outline">Download backup</Button>
-            </form>
-            <Button type="button" variant="outline" onClick={() => void stop()}>Stop server</Button>
-          </div>
+    <section className="grid max-w-2xl gap-6">
+      <header className="dashboard-heading">
+        <div>
+          <h1>Sharing</h1>
+          <p>Enable shared drives and manage the address people use to join.</p>
         </div>
+      </header>
+      {host.isError && <StatusMessage error title="Couldn’t check sharing status">FreeSync will retry automatically.</StatusMessage>}
+      {state === "running" && (
+        <>
+          <section className="grid gap-3 rounded-xl border p-4 sm:p-5">
+            <h2 className="text-lg font-semibold">Sharing is enabled</h2>
+            {host.data?.publicUrl ? (
+              <p className="text-sm">
+                Sharing address <a className="break-all underline underline-offset-4" href={host.data.publicUrl}>{host.data.publicUrl}</a>
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground">Shared drives are available on this computer. Set up an HTTPS reverse proxy and a sharing address to let people join from elsewhere.</p>
+            )}
+            <div className="flex flex-wrap gap-3">
+              <a href={host.data?.publicUrl || host.data?.localUrl} className={buttonVariants()}>Open shared drives</a>
+              <Button type="button" variant="outline" onClick={() => void stop()}>Disable sharing</Button>
+            </div>
+          </section>
+          <section className="grid gap-3 rounded-xl border p-4 sm:p-5">
+            <h2 className="text-lg font-semibold">Backups</h2>
+            <p className="text-sm text-muted-foreground">A backup includes every shared drive. For CLI backups, generate a token. Generating a token replaces the previous one.</p>
+            <div className="flex flex-wrap gap-3">
+              <form action={`${localAPI}/host/backup`} method="post">
+                <Button type="submit" variant="outline">Download backup</Button>
+              </form>
+              <Button type="button" variant="outline" disabled={pending} onClick={() => void downloadBackupToken()}>
+                Generate backup token
+              </Button>
+            </div>
+          </section>
+        </>
       )}
-      {!state && !host.isError && <StatusMessage loading title="Checking server status…" />}
-      {state && !idle && state !== "running" && <StatusMessage loading title={`Server ${state}…`} />}
-      {state === "error" && <FieldError>The server stopped unexpectedly. Check the settings and start it again.</FieldError>}
+      {!state && !host.isError && <StatusMessage loading title="Checking sharing status…" />}
+      {state && !idle && state !== "running" && (
+        <StatusMessage loading title={state === "starting" ? "Enabling sharing…" : state === "restoring" ? "Restoring backup…" : "Disabling sharing…"} />
+      )}
+      {state === "error" && <FieldError>Sharing stopped unexpectedly. Check the settings and enable it again.</FieldError>}
       {idle && connections.length === 0 && (
-        <p className="text-sm">First, <Link className="underline" to="/setup?next=host">connect storage</Link> for the server.</p>
+        <p className="text-sm">First, <Link className="underline" to="/setup?next=sharing">connect storage</Link> for shared drives.</p>
       )}
       {idle && connections.length > 0 && (
         <form className="grid gap-4" onSubmit={submit}>
@@ -149,43 +161,47 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
               <FieldLabel htmlFor="host-secret">SSH key passphrase (if required)</FieldLabel>
               <Input id="host-secret" name="passphrase" type="password" />
             </Field>}
-            <Field>
-              <FieldLabel htmlFor="host-database">Database</FieldLabel>
-              <NativeSelect id="host-database" value={database} onChange={(event) => setDatabase(event.target.value)}>
-                <NativeSelectOption value="sqlite">SQLite</NativeSelectOption>
-                <NativeSelectOption value="postgres">PostgreSQL</NativeSelectOption>
-                <NativeSelectOption value="mysql">MySQL</NativeSelectOption>
-              </NativeSelect>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="host-address">{database === "sqlite" ? "Database file path" : "Database connection string"}</FieldLabel>
-              <Input id="host-address" name="address" value={address} onChange={(event) => setAddress(event.target.value)} type={database === "sqlite" ? "text" : "password"}
-                required={restoring || database !== "sqlite"} placeholder={database === "sqlite" && !restoring ? "Use the default path" : undefined} />
-            </Field>
             {restoring ? (
               <Field>
                 <FieldLabel htmlFor="host-archive">Backup archive</FieldLabel>
                 <Input id="host-archive" name="archive" type="file" accept=".tar,application/x-tar" required />
               </Field>
             ) : (
-              <>
-                <Field>
-                  <FieldLabel htmlFor="host-port">Local port</FieldLabel>
-                  <Input id="host-port" name="port" type="number" min={0} max={65535} defaultValue={8484} required />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="host-public">HTTPS reverse-proxy address (optional)</FieldLabel>
-                  <Input id="host-public" name="publicUrl" type="url" placeholder="https://drives.example.com" />
-                </Field>
-              </>
+              <Field>
+                <FieldLabel htmlFor="host-public">Sharing address (optional)</FieldLabel>
+                <Input id="host-public" name="publicUrl" type="url" placeholder="https://drives.example.com" />
+                <p className="text-sm text-muted-foreground">Enter the HTTPS address of your reverse proxy if people will join from another computer.</p>
+              </Field>
             )}
+            <details key={restoring ? "restore" : "sharing"} open={restoring || undefined} className="rounded-lg border px-4"
+              onInvalidCapture={(event) => { event.currentTarget.open = true; }}>
+              <summary className="min-h-11 cursor-pointer py-2.5 text-sm font-medium">
+                {restoring ? "Database destination" : "Advanced settings"}
+              </summary>
+              <div className="grid gap-4 pb-4">
+                <Field>
+                  <FieldLabel htmlFor="host-database">Database</FieldLabel>
+                  <NativeSelect id="host-database" value={database} onChange={(event) => setDatabase(event.target.value)}>
+                    <NativeSelectOption value="sqlite">SQLite</NativeSelectOption>
+                    <NativeSelectOption value="postgres">PostgreSQL</NativeSelectOption>
+                    <NativeSelectOption value="mysql">MySQL</NativeSelectOption>
+                  </NativeSelect>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="host-address">{database === "sqlite" ? "Database file path" : "Database connection string"}</FieldLabel>
+                  <Input id="host-address" name="address" value={address} onChange={(event) => setAddress(event.target.value)} type={database === "sqlite" ? "text" : "password"}
+                    required={restoring || database !== "sqlite"} placeholder={database === "sqlite" && !restoring ? "Use the default path" : undefined} />
+                </Field>
+                {!restoring && (
+                  <Field>
+                    <FieldLabel htmlFor="host-port">Local port</FieldLabel>
+                    <Input id="host-port" name="port" type="number" min={0} max={65535} defaultValue={8484} required />
+                  </Field>
+                )}
+              </div>
+            </details>
             <div className="flex flex-wrap gap-3">
-              {restoring ? <Button type="submit">Restore backup</Button> : (
-                <>
-                  <Button type="submit" value="start">Start server</Button>
-                  <Button type="submit" value="test" variant="outline">Test settings</Button>
-                </>
-              )}
+              <Button type="submit">{restoring ? "Restore backup" : "Enable sharing"}</Button>
               <Button type="button" variant="ghost" onClick={() => {
                 setRestoring(!restoring);
                 setError("");
@@ -198,7 +214,6 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
       {pending && <p role="status" className="mt-4 text-sm">Working…</p>}
       {message && <p role="status" className="mt-4 text-sm">{message}</p>}
       {error && <FieldError className="mt-4">{error}</FieldError>}
-      <Link className="mt-6 inline-block text-sm underline" to="/welcome">Back to welcome</Link>
-    </OnboardingLayout>
+    </section>
   );
 }

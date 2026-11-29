@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,10 +14,8 @@ export function StorageSettingsPage({
   const [adding, setAdding] = useState(false);
   return (
     <section className="flex flex-col gap-4">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-3xl font-semibold tracking-tight">
-          Storage settings
-        </h1>
+      <header className="dashboard-heading">
+        <h1>Storage settings</h1>
         {!adding && (
           <Button onClick={() => setAdding(true)}>Add storage</Button>
         )}
@@ -37,7 +36,9 @@ export function StorageSettingsPage({
       )}
       <Card>
         <CardContent>
-          <ul className="divide-y">
+          {connections.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No saved storage connections.</p>
+          ) : <ul className="divide-y">
             {connections.map((connection) => (
               <li
                 key={connection.id}
@@ -49,7 +50,15 @@ export function StorageSettingsPage({
                 </span>
               </li>
             ))}
-          </ul>
+          </ul>}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle><h2>Sharing</h2></CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Link to="/settings/sharing" className="text-sm underline underline-offset-4">Manage sharing and backups</Link>
         </CardContent>
       </Card>
     </section>

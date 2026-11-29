@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -55,7 +55,9 @@ export function SharedMountPage() {
 
   return (
     <section className="max-w-lg space-y-4">
-      <h1 className="text-3xl font-semibold tracking-tight">Mount a shared drive</h1>
+      <header className="dashboard-heading">
+        <h1>Mount a shared drive</h1>
+      </header>
       {status.data?.supported === false ? <MountRequirements platform={status.data.platform} /> :
         <p className="text-sm text-muted-foreground">Authorize the mount on the FreeSync server. If you’re already signed in there, you can use that session.</p>}
       {status.data?.state === "mounted" && <StatusMessage title="Drive mounted">
@@ -73,6 +75,12 @@ export function SharedMountPage() {
         </fieldset>
       </form>
       {error && <FieldError>{error}</FieldError>}
+      <p className="text-sm text-muted-foreground">
+        To view your drives and invitations, <Link to="/server?from=mount" className="text-foreground underline underline-offset-4">open a FreeSync server</Link>.
+      </p>
+      <p className="text-sm text-muted-foreground">
+        To share drives from this computer, <Link to="/settings/sharing" className="text-foreground underline underline-offset-4">set up sharing</Link>.
+      </p>
     </section>
   );
 }

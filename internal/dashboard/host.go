@@ -70,18 +70,22 @@ func (h *localHost) finish(state string) {
 	h.done = nil
 }
 
-func (s *hostSettings) storage(ctx context.Context, dir string, restoring bool) (*service.Storage, error) {
+func (s *hostSettings) configureDatabase(dir string, restoring bool) error {
 	kind, err := database.ParseType(s.Database.Type)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	s.Database.Type = kind
 	if s.Database.Address == "" {
 		if restoring || kind != database.SQLite {
-			return nil, errors.New("provide a database destination")
+			return errors.New("provide a database destination")
 		}
 		s.Database.Address = filepath.Join(dir, "managed.sqlite")
 	}
+	return nil
+}
+
+func (s *hostSettings) storage(ctx context.Context, dir string) (*service.Storage, error) {
 	cfg, err := savedStorage(dir, s.ConnectionID, s.Passphrase)
 	if err != nil {
 		return nil, err
@@ -89,7 +93,7 @@ func (s *hostSettings) storage(ctx context.Context, dir string, restoring bool) 
 	return service.NewStorage(ctx, cfg.StorageConfig)
 }
 
-func (h *localHost) open(w http.ResponseWriter, r *http.Request, start bool) {
+func (h *localHost) start(w http.ResponseWriter, r *http.Request) {
 	var settings hostSettings
 	if !localJSON(w, r, &settings) {
 		return
@@ -107,22 +111,24 @@ func (h *localHost) open(w http.ResponseWriter, r *http.Request, start bool) {
 		}
 		settings.PublicURL = strings.TrimRight(u.String(), "/")
 	}
-	if start {
-		if !h.begin("starting") {
-			http.Error(w, "A host operation is already running", http.StatusConflict)
-			return
-		}
+	if err := settings.configureDatabase(h.dir, false); err != nil {
+		http.Error(w, "Check the database type and enter a connection string if required.", http.StatusBadRequest)
+		return
+	}
+	if !h.begin("starting") {
+		http.Error(w, "A host operation is already running", http.StatusConflict)
+		return
 	}
 	handedOff := false
 	defer func() {
-		if start && !handedOff {
+		if !handedOff {
 			h.finish("idle")
 		}
 	}()
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(65 * time.Second))
-	contents, err := settings.storage(ctx, h.dir, false)
+	contents, err := settings.storage(ctx, h.dir)
 	if err == nil {
 		_, err = contents.List(ctx, "")
 	}
@@ -130,19 +136,13 @@ func (h *localHost) open(w http.ResponseWriter, r *http.Request, start bool) {
 		http.Error(w, "Couldn’t access storage. Check the connection and credentials", http.StatusUnprocessableEntity)
 		return
 	}
-	if !start {
-		db, err := database.Open(ctx, settings.Database)
-		if err != nil {
-			http.Error(w, "Couldn’t open the database. Check its settings", http.StatusUnprocessableEntity)
-			return
-		}
-		db.Close()
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
 	srv, err := hosting.Open(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(settings.Port)), settings.Database, contents)
 	if err != nil {
-		http.Error(w, "Couldn’t start the server. Check the database and port settings", http.StatusUnprocessableEntity)
+		if errors.Is(err, hosting.ErrListen) {
+			http.Error(w, "Couldn’t listen on the local port. Choose a different port and try again.", http.StatusUnprocessableEntity)
+		} else {
+			http.Error(w, "Couldn’t open or initialize the database. Check its address and permissions.", http.StatusUnprocessableEntity)
+		}
 		return
 	}
 	run, stop := context.WithCancel(h.ctx)
@@ -161,9 +161,6 @@ func (h *localHost) open(w http.ResponseWriter, r *http.Request, start bool) {
 	}()
 	dashboardJSON(w, http.StatusAccepted, state)
 }
-
-func (h *localHost) start(w http.ResponseWriter, r *http.Request) { h.open(w, r, true) }
-func (h *localHost) test(w http.ResponseWriter, r *http.Request)  { h.open(w, r, false) }
 
 func (h *localHost) stop(w http.ResponseWriter, r *http.Request) {
 	if !localMutation(w, r) {
@@ -262,7 +259,11 @@ func (h *localHost) restore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Choose a backup archive", http.StatusBadRequest)
 		return
 	}
-	contents, err := settings.storage(r.Context(), h.dir, true)
+	if err := settings.configureDatabase(h.dir, true); err != nil {
+		http.Error(w, "Couldn’t open the storage or database settings", http.StatusUnprocessableEntity)
+		return
+	}
+	contents, err := settings.storage(r.Context(), h.dir)
 	if err != nil {
 		http.Error(w, "Couldn’t open the storage or database settings", http.StatusUnprocessableEntity)
 		return

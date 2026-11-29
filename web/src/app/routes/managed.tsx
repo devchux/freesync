@@ -1,18 +1,16 @@
-import type { ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Layers3 } from "lucide-react";
+import { Navigate, NavLink, Route, Routes } from "react-router-dom";
 import { useManagedDrives } from "@/features/dashboard/hooks/drives";
 import { Button } from "@/components/ui/button";
 import { StatusMessage } from "@/components/ui/status";
+import { DashboardLayout } from "../layouts/dashboard";
+import { ManagedDrivesPage } from "../pages/dashboard/drives";
 import { OnboardingLayout } from "../layouts/onboarding";
 import { LoginPage } from "../pages/onboarding/login";
 import { AuthorizeMountPage } from "../pages/onboarding/authorize";
 import { SignupPage } from "../pages/onboarding/signup";
 
-export function ManagedDashboardRoutes({
-  dashboard,
-}: {
-  dashboard: ReactNode;
-}) {
+export function ManagedDashboardRoutes() {
   const { inventory, refresh } = useManagedDrives();
   if (inventory.state === "loading" || inventory.state === "error") {
     return (
@@ -51,7 +49,16 @@ export function ManagedDashboardRoutes({
 
   return (
     <Routes>
-      <Route path="/" element={dashboard} />
+      <Route path="/" element={
+        <DashboardLayout title="Shared drives" navigation={
+          <NavLink to="/" end className="dashboard-link">
+            <Layers3 aria-hidden="true" className="size-4 shrink-0" />
+            Shared drives
+          </NavLink>
+        }>
+          <ManagedDrivesPage />
+        </DashboardLayout>
+      } />
       <Route path="/authorize" element={<AuthorizeMountPage signedIn onSignIn={() => void refresh()} />} />
       <Route path="*" element={<Navigate replace to="/" />} />
     </Routes>

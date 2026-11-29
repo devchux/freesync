@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { OnboardingLayout } from "@/app/layouts/onboarding";
 import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
@@ -7,6 +7,8 @@ import { Input } from "@/components/ui/input";
 
 export function ServerPage() {
   const [error, setError] = useState("");
+  const [params] = useSearchParams();
+  const fromMount = params.get("from") === "mount";
 
   function openServer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -40,7 +42,9 @@ export function ServerPage() {
         </Field>
         <Button className="min-h-11 self-start" type="submit">Open server</Button>
       </form>
-      <Link to="/welcome" className="mt-6 inline-block text-sm underline underline-offset-4">Back to welcome</Link>
+      <Link to={fromMount ? "/mount" : "/welcome"} className="mt-6 inline-block text-sm underline underline-offset-4">
+        {fromMount ? "Back to Mount shared drive" : "Back to welcome"}
+      </Link>
     </OnboardingLayout>
   );
 }

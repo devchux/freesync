@@ -63,7 +63,7 @@ func localServices(ctx context.Context, dir string) (*dashboardStorage, *localHo
 func localRoutes(storage *dashboardStorage, host *localHost) http.Handler {
 	api := route.Direct(storage.provider, storage.connections, storage.save, storage.test, storage.mount, storage.mountStatus, storage.browse)
 	return route.Local(api, route.LocalHandlers{
-		HostStatus: host.snapshot, StartHost: host.start, StopHost: host.stop, TestHost: host.test,
+		HostStatus: host.snapshot, StartHost: host.start, StopHost: host.stop,
 		Backup: host.backup, Restore: host.restore, BackupToken: host.downloadBackupToken, MountStatus: storage.mountStatus, MountManaged: storage.mountManaged,
 		AuthorizeMount: storage.authorizeMount, CompleteMount: storage.completeMount,
 	})

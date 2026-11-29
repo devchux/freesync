@@ -12,7 +12,7 @@ func TestDirectRoutes(t *testing.T) {
 			_, _ = w.Write([]byte(name))
 		}
 	}
-	handler := Direct(respond("provider"), respond("connections"), respond("save"), respond("test"), respond("mount"), respond("status"))
+	handler := Direct(respond("provider"), respond("connections"), respond("save"), respond("test"), respond("mount"), respond("status"), respond("browse"))
 	for _, tc := range []struct {
 		method, path, want string
 	}{
@@ -22,6 +22,7 @@ func TestDirectRoutes(t *testing.T) {
 		{"POST", "/api/direct/connections/test", "test"},
 		{"POST", "/api/direct/mount", "mount"},
 		{"GET", "/api/direct/mount", "status"},
+		{"POST", "/api/direct/browse", "browse"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			response := httptest.NewRecorder()

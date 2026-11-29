@@ -20,8 +20,13 @@ import (
 func Run(port int) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	storage := &dashboardStorage{ctx: ctx, status: dashboardMountStatus{State: "idle", Supported: drive.MountSupported}}
-	api := route.Direct(dashboardProvider, storage.connections, storage.save, storage.test, storage.mount, storage.mountStatus)
+	path, err := config.SettingsPath()
+	if err != nil {
+		return err
+	}
+	storage, host := localServices(ctx, filepath.Dir(path))
+	defer func() { stop(); host.wait() }()
+	api := localRoutes(storage, host)
 	server, err := localhttp.Listen(port, route.Dashboard(route.DirectStorage, api))
 	if err != nil {
 		return err
@@ -46,19 +51,32 @@ func Run(port int) error {
 	}
 }
 
-// dashboardProvider exposes only the provider name, never the connection settings.
-func dashboardProvider(w http.ResponseWriter, r *http.Request) {
+func localServices(ctx context.Context, dir string) (*dashboardStorage, *localHost) {
+	storage := &dashboardStorage{ctx: ctx, dir: dir, status: dashboardMountStatus{State: "idle", Supported: drive.MountSupported}}
+	if drive.MountSupported {
+		storage.mountDrive = drive.MountWithContext
+	}
+	host := &localHost{ctx: ctx, dir: dir, status: hostStatus{State: "idle"}}
+	return storage, host
+}
+
+func localRoutes(storage *dashboardStorage, host *localHost) http.Handler {
+	api := route.Direct(storage.provider, storage.connections, storage.save, storage.test, storage.mount, storage.mountStatus, storage.browse)
+	return route.Local(api, route.LocalHandlers{
+		HostStatus: host.snapshot, StartHost: host.start, StopHost: host.stop, TestHost: host.test,
+		Backup: host.backup, Restore: host.restore, MountStatus: storage.mountStatus, MountManaged: storage.mountManaged,
+		AuthorizeMount: storage.authorizeMount, CompleteMount: storage.completeMount,
+	})
+}
+
+// provider exposes only the provider name, never the connection settings.
+func (d *dashboardStorage) provider(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	path, err := config.SettingsPath()
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
 	var result struct {
 		Provider string `json:"provider"`
 	}
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "storage.json"))
+	data, err := os.ReadFile(filepath.Join(d.dir, "storage.json"))
 	if !errors.Is(err, os.ErrNotExist) {
 		if err != nil || json.Unmarshal(data, &result) != nil {
 			w.WriteHeader(http.StatusInternalServerError)

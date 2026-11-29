@@ -20,6 +20,13 @@ import (
 	"github.com/devchux/freesync/internal/storage"
 )
 
+// Backup writes a consistent snapshot for the local server operator.
+func (s *Server) Backup(w http.ResponseWriter, ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.archive(w, ctx, "", true)
+}
+
 func (s *Server) archive(w http.ResponseWriter, ctx context.Context, drive string, backup bool) error {
 	var snapshot []byte
 	var files []storage.FileInfo
@@ -88,6 +95,19 @@ func (s *Server) archive(w http.ResponseWriter, ctx context.Context, drive strin
 
 // Restore commits metadata only after all referenced objects are present.
 func Restore(ctx context.Context, config database.Config, contents Contents, source io.Reader) error {
+	return restore(ctx, config, contents, source, nil)
+}
+
+// RestoreIntoEmptyStorage rejects unrelated destination objects. A retry may
+// reuse matching revisions from the same archive after verifying their bytes.
+func RestoreIntoEmptyStorage(ctx context.Context, config database.Config, contents interface {
+	Contents
+	List(context.Context, string) ([]storage.Object, error)
+}, source io.Reader) error {
+	return restore(ctx, config, contents, source, contents.List)
+}
+
+func restore(ctx context.Context, config database.Config, contents Contents, source io.Reader, list func(context.Context, string) ([]storage.Object, error)) error {
 	dir, err := os.MkdirTemp("", "freesync-restore-*")
 	if err != nil {
 		return err
@@ -103,6 +123,22 @@ func Restore(ctx context.Context, config database.Config, contents Contents, sou
 		return err
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Revision < files[j].Revision })
+
+	if list != nil {
+		objects, err := list(ctx, "")
+		if err != nil {
+			return err
+		}
+		expected := make(map[string]struct{}, len(files))
+		for _, file := range files {
+			expected[objectPrefix+file.Revision] = struct{}{}
+		}
+		for _, object := range objects {
+			if _, ok := expected[object.Key]; !ok {
+				return errors.New("restore requires an empty storage destination")
+			}
+		}
+	}
 
 	db, err := database.Open(ctx, config)
 	if err != nil {

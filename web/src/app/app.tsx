@@ -1,6 +1,6 @@
 import { NavLink, Outlet } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { Settings, Terminal } from "lucide-react";
+import { HardDriveDownload, Server, ServerCog, Settings, Terminal } from "lucide-react";
 import { StatusMessage } from "@/components/ui/status";
 import {
   useDashboardMode,
@@ -25,6 +25,18 @@ function DashboardNavigation({ mode }: { mode: Mode }) {
         <NavLink to="/settings" className="dashboard-link">
           <Settings aria-hidden="true" className="size-4 shrink-0" />
           Settings
+        </NavLink>
+        <NavLink to="/server" className="dashboard-link">
+          <Server aria-hidden="true" className="size-4 shrink-0" />
+          Open a server
+        </NavLink>
+        <NavLink to="/host" className="dashboard-link">
+          <ServerCog aria-hidden="true" className="size-4 shrink-0" />
+          Host a server
+        </NavLink>
+        <NavLink to="/mount" className="dashboard-link">
+          <HardDriveDownload aria-hidden="true" className="size-4 shrink-0" />
+          Mount shared drive
         </NavLink>
       </>
     );

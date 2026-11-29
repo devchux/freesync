@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -175,8 +174,7 @@ func runDriveMount(args []string) error {
 			return err
 		}
 		remote = client
-		identity := sha256.Sum256([]byte(cfg.Server + "\x00" + cfg.Drive + "\x00" + accountID))
-		spool = filepath.Join(configDir, "managed-spool", fmt.Sprintf("%x", identity))
+		spool = config.ManagedQueuePath(configDir, cfg.Server, cfg.Drive, accountID)
 		sqliteQueue = filepath.Join(spool, "queue.sqlite")
 	default:
 		return fmt.Errorf("unknown drive backend %q", cfg.Backend)

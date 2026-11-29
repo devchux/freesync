@@ -10,6 +10,7 @@ import { useSignOut } from "@/features/auth"
 import { useManagedDrives } from "@/features/dashboard/hooks/drives"
 import { modes } from "@/features/dashboard/modes"
 import { InventoryTable } from "@/features/dashboard/components/inventory"
+import { CreateDrive } from "@/features/dashboard/components/create"
 import { MountCommands } from "@/features/dashboard/components/commands"
 
 export function ManagedDrivesPage() {
@@ -70,6 +71,7 @@ export function ManagedDrivesPage() {
               <CardDescription>Drives you own, can access, or have been invited to.</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-3">
+              {inventory.state === "ready" && <CreateDrive onCreated={() => void refresh()} />}
               <div className="flex flex-wrap items-end justify-between gap-3">
                 {rows.length > 0 && (
                   <Field className="w-auto"><FieldLabel htmlFor="inventory-filter">Filter drives</FieldLabel>
@@ -84,9 +86,9 @@ export function ManagedDrivesPage() {
                 {inventory.state === "loading" && <StatusMessage loading title="Loading…" />}
                 {inventory.state === "error" && <StatusMessage title="Couldn’t load the overview" error>Select Retry to check again.</StatusMessage>}
                 {inventory.state === "ready" && (
-                  filtered.length > 0 ? <InventoryTable rows={filtered} /> :
+                  filtered.length > 0 ? <InventoryTable rows={filtered} onChanged={() => void refresh()} /> :
                   rows.length > 0 ? <StatusMessage title="No matches">Change or clear the filter.</StatusMessage> :
-                  <StatusMessage title="No drives or invitations">Ask a drive owner to invite the email address you signed in with.</StatusMessage>
+                  <StatusMessage title="No drives or invitations">Create a shared drive or ask an owner to invite the email address you signed in with.</StatusMessage>
                 )}
               </div>
             </CardContent>
@@ -97,7 +99,7 @@ export function ManagedDrivesPage() {
           <Card className="dashboard-panel">
             <CardHeader>
               <CardTitle><h2 id="setup-heading" className="dashboard-panel-title"><Terminal aria-hidden="true" className="size-5" />Mount setup</h2></CardTitle>
-              <CardDescription>Replace URL, NAME, and ADDRESS with your server URL, drive name, and account email.</CardDescription>
+              <CardDescription>Open the local FreeSync dashboard before mounting. If it uses a custom port, choose Mount shared drive from that dashboard.</CardDescription>
             </CardHeader>
             <CardContent><MountCommands /></CardContent>
           </Card>

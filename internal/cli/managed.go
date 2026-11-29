@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,8 +16,8 @@ import (
 
 	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/database"
+	"github.com/devchux/freesync/internal/hosting"
 	"github.com/devchux/freesync/internal/managed"
-	"github.com/devchux/freesync/internal/route"
 	"github.com/devchux/freesync/internal/service"
 	"golang.org/x/term"
 )
@@ -185,51 +184,12 @@ func managedServer(action string, flags *flag.FlagSet, args []string) error {
 		defer file.Close()
 		return managed.Restore(ctx, dbConfig, contents, file)
 	}
-	token := os.Getenv("FREESYNC_MANAGED_ADMIN_TOKEN")
-	if token != "" && len(token) < 32 {
-		return errors.New("set FREESYNC_MANAGED_ADMIN_TOKEN to a random secret of at least 32 characters")
-	}
-	host, _, err := net.SplitHostPort(listen)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return errors.New("--listen requires a loopback IP address and port")
-	}
-	db, err := database.Open(ctx, dbConfig)
+	server, err := hosting.Open(ctx, listen, dbConfig, contents, os.Getenv("FREESYNC_MANAGED_ADMIN_TOKEN"))
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	managedServer := &managed.Server{DB: db, DatabaseType: backend, Contents: contents, AdminToken: token}
-	handler := route.Dashboard(route.ManagedDrives, route.Managed(managedServer))
-	server := &http.Server{Addr: listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
-	listener, err := net.Listen("tcp", listen)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	fmt.Fprintf(os.Stderr, "Serving managed drives on %s\n", listener.Addr())
-	maintenanceCtx, cancelMaintenance := context.WithCancel(ctx)
-	maintenanceDone := make(chan struct{})
-	go func() {
-		defer close(maintenanceDone)
-		managedServer.MaintainHistory(maintenanceCtx)
-	}()
-	defer func() {
-		cancelMaintenance()
-		<-maintenanceDone
-	}()
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdown); err != nil {
-			return errors.Join(err, server.Close())
-		}
-		return nil
-	}
+	fmt.Fprintf(os.Stderr, "Serving managed drives on %s\n", server.Addr())
+	return server.Run(ctx)
 }
 
 func managedPassword() ([]byte, error) {

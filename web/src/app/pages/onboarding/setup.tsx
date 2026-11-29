@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { OnboardingLayout } from "@/app/layouts/onboarding";
 import { ConnectionForm } from "@/features/dashboard/components/connection";
 
@@ -14,6 +15,7 @@ export function StorageSetupPage() {
         </p>
       </div>
       <ConnectionForm />
+      <Link to="/welcome" className="mt-6 inline-block text-sm underline underline-offset-4">Back to welcome</Link>
     </OnboardingLayout>
   );
 }

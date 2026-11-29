@@ -26,6 +26,12 @@ func StorageQueuePath(configDir string, cfg service.StorageConfig) string {
 	return filepath.Join(configDir, "writes", fmt.Sprintf("%x", sha256.Sum256([]byte(identity))))
 }
 
+// ManagedQueuePath identifies the write queue shared by CLI and web mounts.
+func ManagedQueuePath(configDir, endpoint, name, accountID string) string {
+	identity := sha256.Sum256([]byte(endpoint + "\x00" + name + "\x00" + accountID))
+	return filepath.Join(configDir, "managed-spool", fmt.Sprintf("%x", identity))
+}
+
 func LocalStoragePath(value string) (string, error) {
 	if suffix, ok := strings.CutPrefix(value, "~/"); ok {
 		home, err := os.UserHomeDir()

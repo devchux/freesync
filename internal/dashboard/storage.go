@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -25,13 +26,17 @@ type dashboardMountStatus struct {
 	Location     string `json:"location,omitempty"`
 	Writable     bool   `json:"writable"`
 	Supported    bool   `json:"supported"`
+	Platform     string `json:"platform"`
 }
 
 type dashboardStorage struct {
-	ctx    context.Context
-	mu     sync.Mutex
-	status dashboardMountStatus
-	done   chan struct{}
+	ctx        context.Context
+	dir        string
+	mountDrive func(context.Context, drive.MountStorage, *drive.WriteConfig, cache.Config, func(string)) error
+	mu         sync.Mutex
+	status     dashboardMountStatus
+	done       chan struct{}
+	pending    pendingMount
 }
 
 func dashboardJSON(w http.ResponseWriter, status int, value any) {
@@ -45,7 +50,9 @@ func dashboardJSON(w http.ResponseWriter, status int, value any) {
 func (d *dashboardStorage) mountStatus(w http.ResponseWriter, _ *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	dashboardJSON(w, http.StatusOK, d.status)
+	status := d.status
+	status.Platform = runtime.GOOS
+	dashboardJSON(w, http.StatusOK, status)
 }
 
 type setupAction uint8
@@ -102,12 +109,7 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		path, err := config.SettingsPath()
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		saved, err := readDashboardConnection(filepath.Dir(path), input.ConnectionID)
+		saved, err := readDashboardConnection(d.dir, input.ConnectionID)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				w.WriteHeader(http.StatusNotFound)
@@ -126,19 +128,14 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 	if mount {
-		if !drive.MountSupported {
+		if d.mountDrive == nil {
 			w.WriteHeader(http.StatusNotImplemented)
 			return
 		}
-		d.mu.Lock()
-		if d.done != nil {
-			d.mu.Unlock()
+		if !d.reserveMount(input.ConnectionID) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
-		d.done = make(chan struct{})
-		d.status = dashboardMountStatus{State: "starting", Supported: true, ConnectionID: input.ConnectionID}
-		d.mu.Unlock()
 	}
 	handedOff := false
 	defer func() {
@@ -158,10 +155,7 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 	if save {
-		path, err := config.SettingsPath()
-		if err == nil {
-			err = saveDashboardConnection(filepath.Dir(path), savedDashboardConnection{input.Name, cfg})
-		}
+		err := saveDashboardConnection(d.dir, savedDashboardConnection{input.Name, cfg})
 		if errors.Is(err, os.ErrExist) {
 			w.WriteHeader(http.StatusConflict)
 		} else if err != nil {
@@ -182,12 +176,8 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 
-	path, err := config.SettingsPath()
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	configDir := filepath.Dir(path)
+	path := filepath.Join(d.dir, "settings.json")
+	configDir := d.dir
 	var writes *drive.WriteConfig
 	if input.Writable {
 		db, err := config.MountDatabaseConfig(path)
@@ -208,26 +198,41 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 		}
 	}
 	handedOff = true
+	d.launchMount(store, writes, input.ConnectionID)
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (d *dashboardStorage) reserveMount(id string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.done != nil {
+		return false
+	}
+	d.done = make(chan struct{})
+	d.status = dashboardMountStatus{State: "starting", Supported: true, ConnectionID: id}
+	return true
+}
+
+func (d *dashboardStorage) launchMount(store drive.MountStorage, writes *drive.WriteConfig, id string) {
 	go func() {
-		err := drive.MountWithContext(d.ctx, store, writes, cache.Config{}, func(location string) {
+		err := d.mountDrive(d.ctx, store, writes, cache.Config{}, func(location string) {
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			d.status = dashboardMountStatus{State: "mounted", ConnectionID: input.ConnectionID, Location: location, Writable: writes != nil, Supported: true}
+			d.status = dashboardMountStatus{State: "mounted", ConnectionID: id, Location: location, Writable: writes != nil, Supported: true}
 		})
 		if err != nil {
-			log.Printf("Direct storage mount: %v", err)
+			log.Printf("Dashboard mount: %v", err)
 			d.finishMount("error")
 			return
 		}
 		d.finishMount("idle")
 	}()
-	w.WriteHeader(http.StatusAccepted)
 }
 
 func (d *dashboardStorage) finishMount(state string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.status = dashboardMountStatus{State: state, Supported: drive.MountSupported}
+	d.status = dashboardMountStatus{State: state, Supported: d.mountDrive != nil}
 	close(d.done)
 	d.done = nil
 }

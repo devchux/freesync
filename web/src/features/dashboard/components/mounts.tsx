@@ -5,10 +5,12 @@ import { StatusMessage } from "@/components/ui/status";
 import type { SavedConnection } from "../api/storage";
 import { useMountStatus } from "../hooks/storage";
 import { providers } from "./setup";
+import { BrowseConnection } from "./browse";
 import { MountConnection } from "./mount";
 
 export function ConnectionMounts({ connections }: { connections: SavedConnection[] }) {
   const [selected, setSelected] = useState<string>();
+  const [browsing, setBrowsing] = useState<string>();
   const status = useMountStatus();
   const busy =
     status.data?.state === "starting" || status.data?.state === "mounted";
@@ -69,6 +71,11 @@ export function ConnectionMounts({ connections }: { connections: SavedConnection
                       : "Mount on this computer"}
                   </Button>
                 )}
+                <Button variant="outline" className="ms-2" aria-expanded={browsing === connection.id}
+                  onClick={() => setBrowsing(browsing === connection.id ? undefined : connection.id)}>
+                  {browsing === connection.id ? "Close file browser" : "Browse files"}
+                </Button>
+                {browsing === connection.id && <BrowseConnection connection={connection} />}
               </CardContent>
             </Card>
           </li>

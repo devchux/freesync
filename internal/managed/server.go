@@ -39,6 +39,7 @@ type Server struct {
 	authMu       sync.Mutex
 	authWindow   time.Time
 	authAttempts int
+	mounts       mountGrants
 }
 
 func secret() string { return rand.Text() + rand.Text() }
@@ -93,7 +94,7 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	account, err := s.account(r)
+	account, canWrite, err := s.driveAccount(r, drive, action)
 	if err != nil {
 		s.accountError(w, err)
 		return
@@ -143,6 +144,7 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 		}
 		writable = grant.Writable != 0
 	}
+	writable = writable && canWrite
 	if r.Method != http.MethodGet && !writable {
 		w.WriteHeader(http.StatusForbidden)
 		return

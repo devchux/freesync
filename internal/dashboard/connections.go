@@ -33,14 +33,10 @@ func connectionID(name string) string {
 func (d *dashboardStorage) connections(w http.ResponseWriter, _ *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	settingsFile, err := config.SettingsPath()
+	connections, err := readDashboardConnections(d.dir)
 	if err == nil {
-		var connections []dashboardConnection
-		connections, err = readDashboardConnections(filepath.Dir(settingsFile))
-		if err == nil {
-			dashboardJSON(w, http.StatusOK, connections)
-			return
-		}
+		dashboardJSON(w, http.StatusOK, connections)
+		return
 	}
 	w.WriteHeader(http.StatusInternalServerError)
 }

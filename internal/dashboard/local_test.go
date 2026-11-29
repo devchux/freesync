@@ -1,0 +1,350 @@
+package dashboard
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devchux/freesync/internal/cache"
+	"github.com/devchux/freesync/internal/database"
+	"github.com/devchux/freesync/internal/drive"
+	"github.com/devchux/freesync/internal/managed"
+)
+
+func TestLocalDashboardWorkflows(t *testing.T) {
+	var providerMu sync.Mutex
+	objects := make(map[string][]byte)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		providerMu.Lock()
+		defer providerMu.Unlock()
+		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprint(w, "<ListBucketResult><IsTruncated>false</IsTruncated>")
+			if strings.HasPrefix(r.URL.Path, "/browse-bucket") {
+				fmt.Fprint(w, "<Contents><Key>reports/june.txt</Key><Size>12</Size></Contents>")
+			}
+			for path, data := range objects {
+				key, ok := strings.CutPrefix(path, strings.TrimRight(r.URL.Path, "/")+"/")
+				if ok && strings.HasPrefix(key, r.URL.Query().Get("prefix")) {
+					fmt.Fprint(w, "<Contents><Key>")
+					_ = xml.EscapeText(w, []byte(key))
+					fmt.Fprintf(w, "</Key><Size>%d</Size></Contents>", len(data))
+				}
+			}
+			fmt.Fprint(w, "</ListBucketResult>")
+			return
+		}
+		switch r.Method {
+		case http.MethodPut:
+			if _, exists := objects[r.URL.Path]; exists && r.Header.Get("If-None-Match") == "*" {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			objects[r.URL.Path] = data
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet, http.MethodHead:
+			if data, ok := objects[r.URL.Path]; ok {
+				w.Header().Set("ETag", `"test-revision"`)
+				http.ServeContent(w, r, "test.txt", time.Unix(1, 0), bytes.NewReader(data))
+			} else {
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			t.Errorf("unexpected object storage request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer provider.Close()
+	t.Setenv("AWS_REQUEST_CHECKSUM_CALCULATION", "WHEN_REQUIRED")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ACCESS_KEY_ID", "test-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+	t.Setenv("AWS_ENDPOINT_URL_S3", provider.URL)
+	t.Setenv("FREESYNC_MANAGED_ADMIN_TOKEN", "")
+
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	storage, host := localServices(ctx, dir)
+	mounted := make(chan bool, 1)
+	storage.mountDrive = func(ctx context.Context, remote drive.MountStorage, writes *drive.WriteConfig, _ cache.Config, ready func(string)) error {
+		if _, err := remote.ReadDir(ctx, ""); err != nil {
+			return err
+		}
+		ready("/test-mounted-drive")
+		mounted <- writes == nil
+		<-ctx.Done()
+		return nil
+	}
+	ui := httptest.NewServer(localRoutes(storage, host))
+	defer func() {
+		cancel()
+		ui.Close()
+		host.wait()
+		storage.mu.Lock()
+		done := storage.done
+		storage.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+	}()
+	client := ui.Client()
+	client.Timeout = 10 * time.Second
+
+	request := func(method, path, contentType string, body io.Reader, want int, origin string) []byte {
+		t.Helper()
+		req, err := http.NewRequest(method, ui.URL+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", contentType)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("%s %s: status %d, want %d, %q (%v)", method, path, res.StatusCode, want, data, err)
+		}
+		return data
+	}
+	jsonRequest := func(method, path string, payload any, want int) []byte {
+		t.Helper()
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request(method, path, "application/json", bytes.NewReader(body), want, ui.URL)
+	}
+	for name, bucket := range map[string]string{"Browse": "browse-bucket", "Host": "host-bucket", "Restore": "restore-bucket"} {
+		jsonRequest("POST", "/api/direct/connections", map[string]any{
+			"name": name, "settings": map[string]any{"provider": "s3", "s3": map[string]string{"bucket": bucket}},
+		}, 201)
+	}
+	root := jsonRequest("POST", "/api/direct/browse", map[string]string{"connectionId": connectionID("Browse")}, 200)
+	if !strings.Contains(string(root), `"name":"reports","directory":true`) {
+		t.Fatalf("unexpected root listing: %s", root)
+	}
+	folder := jsonRequest("POST", "/api/direct/browse", map[string]string{"connectionId": connectionID("Browse"), "folder": "reports"}, 200)
+	if !strings.Contains(string(folder), `"name":"june.txt","directory":false,"size":12`) {
+		t.Fatalf("unexpected folder listing: %s", folder)
+	}
+
+	request("GET", "/api/local/scanner", "", nil, 404, ui.URL)
+
+	settings := hostSettings{
+		ConnectionID: connectionID("Host"),
+		Database:     database.Config{Type: database.SQLite, Address: filepath.Join(dir, "host.sqlite")},
+		PublicURL:    "https://drives.example.com",
+	}
+	jsonRequest("POST", "/api/local/host/test", settings, 204)
+	startHost := func(settings hostSettings) hostStatus {
+		t.Helper()
+		var status hostStatus
+		data := jsonRequest("POST", "/api/local/host", settings, 202)
+		if err := json.Unmarshal(data, &status); err != nil || status.State != "running" || status.LocalURL == "" {
+			t.Fatalf("unexpected hosting status %s (%v)", data, err)
+		}
+		return status
+	}
+	server := startHost(settings)
+	if server.PublicURL != settings.PublicURL {
+		t.Fatalf("join address was not returned: %+v", server)
+	}
+	const email, password = "owner@example.com", "test-password-123"
+	if err := managed.SignUp(ctx, server.LocalURL, "Drive Owner", email, password); err != nil {
+		t.Fatal(err)
+	}
+	_, token, err := managed.Login(ctx, server.LocalURL, email, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := managed.NewClient(server.LocalURL, "team", token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := remote.Request(ctx, http.MethodPost, "create", url.Values{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Close()
+	const contents = "File restored from the dashboard backup."
+	if err := remote.CommitWrite(ctx, "test.txt", "", "", false, strings.NewReader(contents)); err != nil {
+		t.Fatalf("could not seed a file for backup: %v", err)
+	}
+
+	mountInput := map[string]any{"server": server.LocalURL, "drive": "team", "email": email, "password": "wrong"}
+	jsonRequest("POST", "/api/local/mount", mountInput, 422)
+	mountInput["password"] = password
+	mountInput["drive"] = "missing"
+	jsonRequest("POST", "/api/local/mount", mountInput, 403)
+	var authorization struct{ URL string }
+	start := jsonRequest("POST", "/api/local/mount/authorize", map[string]string{"server": server.LocalURL, "drive": "team"}, 200)
+	if err := json.Unmarshal(start, &authorization); err != nil {
+		t.Fatal(err)
+	}
+	destination, err := url.Parse(authorization.URL)
+	if err != nil || destination.Path != "/authorize" {
+		t.Fatalf("expected the server authorization page, got %q (%v)", authorization.URL, err)
+	}
+	query := destination.Query()
+	approve := func(challenge string) string {
+		t.Helper()
+		payload, err := json.Marshal(map[string]string{"drive": "team", "challenge": challenge})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest("POST", server.LocalURL+"/auth/mount/approve", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", server.LocalURL)
+		req.AddCookie(&http.Cookie{Name: "freesync_session", Value: token})
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var approval struct{ Code string }
+		if err := json.NewDecoder(res.Body).Decode(&approval); res.StatusCode != 200 || err != nil || approval.Code == "" {
+			t.Fatalf("browser session could not authorize the mount: %d (%v)", res.StatusCode, err)
+		}
+		return approval.Code
+	}
+	code := approve(query.Get("challenge"))
+	if _, _, err := managed.RedeemMount(ctx, server.LocalURL, code, "wrong-verifier"); err == nil {
+		t.Fatal("authorization code accepted a different verifier")
+	}
+	completion := map[string]string{"state": query.Get("state"), "code": code}
+	jsonRequest("POST", "/api/local/mount/complete", completion, 202)
+	jsonRequest("POST", "/api/local/mount/complete", completion, 409)
+
+	verifier := "test-verifier-for-scoped-authorization"
+	code = approve(managed.MountChallenge(verifier))
+	_, scopedToken, err := managed.RedeemMount(ctx, server.LocalURL, code, verifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := managed.RedeemMount(ctx, server.LocalURL, code, verifier); err == nil {
+		t.Fatal("authorization code was redeemed twice")
+	}
+	scoped, err := managed.NewClient(server.LocalURL, "team", scopedToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := scoped.CheckAccess(ctx); err != nil || scoped.WritableMount() {
+		t.Fatalf("expected scoped read-only access, got %v", err)
+	}
+	if body, err := scoped.Request(ctx, "GET", "members", nil, nil); err == nil {
+		body.Close()
+		t.Fatal("mount credential could manage drive members")
+	}
+	otherDrive, err := managed.NewClient(server.LocalURL, "other", scopedToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := otherDrive.CheckAccess(ctx); err == nil {
+		t.Fatal("mount credential could access another drive")
+	}
+	select {
+	case readOnly := <-mounted:
+		if !readOnly {
+			t.Fatal("expected the mount to be read-only by default")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("managed drive did not reach the mount adapter")
+	}
+	if status := jsonRequest("GET", "/api/local/mount", nil, 200); !strings.Contains(string(status), `"state":"mounted"`) {
+		t.Fatalf("unexpected mount status %s", status)
+	}
+
+	request("POST", "/api/local/host/backup", "", nil, 403, "https://example.com")
+	archive := request("POST", "/api/local/host/backup", "", nil, 200, ui.URL)
+	jsonRequest("DELETE", "/api/local/host", nil, 202)
+	eventually(t, func() bool {
+		return strings.Contains(string(jsonRequest("GET", "/api/local/host", nil, 200)), `"state":"idle"`)
+	})
+	restore := func(target hostSettings, want int) {
+		t.Helper()
+		var upload bytes.Buffer
+		writer := multipart.NewWriter(&upload)
+		values, err := json.Marshal(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.WriteField("settings", string(values)); err != nil {
+			t.Fatal(err)
+		}
+		part, err := writer.CreateFormFile("archive", "backup.tar")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(archive); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		request("POST", "/api/local/host/restore", writer.FormDataContentType(), &upload, want, ui.URL)
+	}
+	target := hostSettings{
+		ConnectionID: connectionID("Browse"),
+		Database:     database.Config{Type: database.SQLite, Address: filepath.Join(dir, "restored.sqlite")},
+	}
+	restore(target, 422)
+	target.ConnectionID = connectionID("Restore")
+	restore(target, 204)
+	restore(target, 422)
+	restored := startHost(target)
+	_, token, err = managed.Login(ctx, restored.LocalURL, email, password)
+	if err != nil {
+		t.Fatalf("restored account could not sign in: %v", err)
+	}
+	remote, err = managed.NewClient(restored.LocalURL, "team", token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.CheckAccess(ctx); err != nil {
+		t.Fatalf("restored drive access failed: %v", err)
+	}
+	file, err := remote.Stat(ctx, "test.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, len(contents))
+	n, err := remote.ReadRange(ctx, file, 0, data)
+	if err != nil || n != len(contents) || string(data) != contents {
+		t.Fatalf("restored file mismatch: %q (%d bytes, %v)", data, n, err)
+	}
+}
+
+func eventually(t *testing.T, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !check() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition did not become true")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

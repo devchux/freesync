@@ -11,12 +11,13 @@ export type MountStatus = {
   location?: string;
   writable: boolean;
   supported: boolean;
+  platform?: string;
 };
 
 export async function loadMountStatus(
   signal: AbortSignal,
 ): Promise<MountStatus> {
-  const { data } = await api.get<MountStatus>("/api/direct/mount", { signal });
+  const { data } = await api.get<MountStatus>("/api/local/mount", { signal });
   return data;
 }
 

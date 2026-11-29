@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"image"
+	_ "image/gif"
 	_ "image/jpeg" // Register JPEG decoding.
 	"image/png"
 	"io/fs"
@@ -37,7 +38,7 @@ func (d *dashboardStorage) previewFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch strings.ToLower(path.Ext(input.Path)) {
-	case ".jpg", ".jpeg", ".png":
+	case ".jpg", ".jpeg", ".png", ".gif":
 	default:
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
@@ -78,7 +79,7 @@ func (d *dashboardStorage) previewFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || (format != "jpeg" && format != "png") ||
+	if err != nil || (format != "jpeg" && format != "png" && format != "gif") ||
 		config.Height <= 0 || config.Width <= 0 || config.Width > maxPreviewPixels/config.Height {
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return

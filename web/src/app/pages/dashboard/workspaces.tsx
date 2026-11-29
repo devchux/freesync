@@ -9,7 +9,13 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useHostStatus } from "@/features/dashboard/hooks/host";
 
-export function SharedWorkspacesPage({ onboarding = false, openServerPage = false }: { onboarding?: boolean; openServerPage?: boolean }) {
+export function SharedWorkspacesPage({
+  onboarding = false,
+  openServerPage = false,
+}: {
+  onboarding?: boolean;
+  openServerPage?: boolean;
+}) {
   const host = useHostStatus();
   const [recent, setRecent] = useState(loadRecentServers);
   const [error, setError] = useState("");
@@ -17,13 +23,17 @@ export function SharedWorkspacesPage({ onboarding = false, openServerPage = fals
 
   function openServer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const address = String(new FormData(event.currentTarget).get("address") ?? "").trim();
+    const address = String(
+      new FormData(event.currentTarget).get("address") ?? "",
+    ).trim();
     try {
       const url = parseServerAddress(address);
       setRecent(rememberRecentServer(url.origin, recent));
       window.location.assign(url.href);
     } catch {
-      setError("Enter an HTTPS server address. Use HTTP only for a server on this computer.");
+      setError(
+        "Enter an HTTPS server address. Use HTTP only for a server on this computer.",
+      );
     }
   }
 
@@ -31,21 +41,41 @@ export function SharedWorkspacesPage({ onboarding = false, openServerPage = fals
     <section className="grid w-full max-w-2xl gap-5">
       <header className="dashboard-heading">
         <div>
-          <h1>{onboarding ? "Join a workspace" : openServerPage ? "Open server" : "Shared drives"}</h1>
+          <h1>
+            {onboarding
+              ? "Join a workspace"
+              : openServerPage
+                ? "Open server"
+                : "Shared drives"}
+          </h1>
           <p>Open a FreeSync server to find your drives and invitations.</p>
         </div>
       </header>
       <Card>
-        <CardHeader><CardTitle><h2>Open a server</h2></CardTitle></CardHeader>
         <CardContent>
           <form onSubmit={openServer} className="grid gap-3">
             <Field data-invalid={Boolean(error)}>
-              <FieldLabel htmlFor="server-address">Server address or invite link</FieldLabel>
-              <Input id="server-address" name="address" autoComplete="url" inputMode="url" placeholder="https://drives.example.com" required
-                onChange={() => setError("")} aria-invalid={Boolean(error)} aria-describedby={error ? "server-address-error" : undefined} />
-              {error && <FieldError id="server-address-error">{error}</FieldError>}
+              <FieldLabel htmlFor="server-address">
+                Server address or invite link
+              </FieldLabel>
+              <Input
+                id="server-address"
+                name="address"
+                autoComplete="url"
+                inputMode="url"
+                placeholder="https://drives.example.com"
+                required
+                onChange={() => setError("")}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? "server-address-error" : undefined}
+              />
+              {error && (
+                <FieldError id="server-address-error">{error}</FieldError>
+              )}
             </Field>
-            <Button className="justify-self-start" type="submit">Open server</Button>
+            <Button className="justify-self-start" type="submit">
+              Open server
+            </Button>
           </form>
         </CardContent>
       </Card>
@@ -53,24 +83,44 @@ export function SharedWorkspacesPage({ onboarding = false, openServerPage = fals
         <>
           {local && (
             <Card>
-              <CardHeader><CardTitle><h2>Hosted on this computer</h2></CardTitle></CardHeader>
-              <CardContent><a href={local} className={buttonVariants({ variant: "outline" })}>Open shared drives</a></CardContent>
+              <CardHeader>
+                <CardTitle>
+                  <h2>Hosted on this computer</h2>
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <a
+                  href={local}
+                  className={buttonVariants({ variant: "outline" })}
+                >
+                  Open shared drives
+                </a>
+              </CardContent>
             </Card>
           )}
           {recent.length > 0 && (
             <Card>
-              <CardHeader><CardTitle><h2>Recent servers</h2></CardTitle></CardHeader>
+              <CardHeader>
+                <CardTitle>
+                  <h2>Recent servers</h2>
+                </CardTitle>
+              </CardHeader>
               <CardContent>
-                <ul className="grid gap-2">{recent.map((address) => (
-                  <li key={address}><a className="break-all underline underline-offset-4" href={address}>{address}</a></li>
-                ))}</ul>
+                <ul className="grid gap-2">
+                  {recent.map((address) => (
+                    <li key={address}>
+                      <a
+                        className="break-all underline underline-offset-4"
+                        href={address}
+                      >
+                        {address}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
               </CardContent>
             </Card>
           )}
-          <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
-            <Link className="underline underline-offset-4" to={ROUTES.mountDrive}>Enter a drive manually</Link>
-            {!local && <Link className="underline underline-offset-4" to={ROUTES.sharing}>Set up sharing</Link>}
-          </div>
         </>
       )}
     </section>

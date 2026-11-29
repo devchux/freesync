@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -36,10 +37,17 @@ func NewCloudinary(cloudName, apiKey, apiSecret string) (*Cloudinary, error) {
 
 // Put uploads or replaces a raw asset. Include any file extension in the key.
 func (c *Cloudinary) Put(ctx context.Context, key string, body io.ReadSeeker) error {
+	return c.put(ctx, key, body, true)
+}
+
+func (c *Cloudinary) PutNew(ctx context.Context, key string, body io.ReadSeeker) error {
+	return c.put(ctx, key, body, false)
+}
+
+func (c *Cloudinary) put(ctx context.Context, key string, body io.ReadSeeker, overwrite bool) error {
 	if strings.TrimSpace(key) == "" {
 		return errors.New("Cloudinary key is required")
 	}
-	overwrite := true
 	_, err := c.client.Upload.Upload(ctx, body, uploader.UploadParams{
 		PublicID:     key,
 		ResourceType: string(api.File),
@@ -139,4 +147,66 @@ func (c *Cloudinary) Delete(ctx context.Context, key string) error {
 	default:
 		return fmt.Errorf("delete Cloudinary object %q: unexpected result %q", key, result.Result)
 	}
+}
+
+// MakeDirectory creates an empty Cloudinary asset folder at key.
+func (c *Cloudinary) MakeDirectory(ctx context.Context, key string) error {
+	result, err := c.client.Admin.CreateFolder(ctx, admin.CreateFolderParams{Folder: key})
+	if err == nil && !result.Success {
+		return errors.New("Cloudinary did not create the folder")
+	}
+	return err
+}
+
+// ListFolders returns explicitly created folders in addition to the virtual
+// hierarchy inferred from public IDs. A virtual parent may have no asset folder.
+func (c *Cloudinary) ListFolders(ctx context.Context, directory string) ([]Object, error) {
+	var folders []Object
+	var cursor string
+	for {
+		var page *admin.FoldersResult
+		var err error
+		if directory == "" {
+			page, err = c.client.Admin.RootFolders(ctx, admin.RootFoldersParams{NextCursor: cursor})
+		} else {
+			page, err = c.client.Admin.SubFolders(ctx, admin.SubFoldersParams{Folder: directory, NextCursor: cursor})
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, folder := range page.Folders {
+			folders = append(folders, Object{Key: folder.Path + "/"})
+		}
+		if page.NextCursor == "" {
+			return folders, nil
+		}
+		cursor = page.NextCursor
+	}
+}
+
+func (c *Cloudinary) RemoveBrowserDirectory(ctx context.Context, key string) error {
+	parent := path.Dir(key)
+	if parent == "." {
+		parent = ""
+	}
+	folders, err := c.ListFolders(ctx, parent)
+	if err != nil {
+		return err
+	}
+	for _, folder := range folders {
+		if folder.Key != key+"/" {
+			continue
+		}
+		children, err := c.ListFolders(ctx, key)
+		if err != nil {
+			return err
+		}
+		if len(children) > 0 {
+			return ErrDirectoryNotEmpty
+		}
+		_, err = c.client.Admin.DeleteFolder(ctx, admin.DeleteFolderParams{Folder: key})
+		return err
+	}
+	// A public ID prefix can exist without an explicit asset folder.
+	return nil
 }

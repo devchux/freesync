@@ -18,8 +18,10 @@ import {
 import { api } from "@/lib/axios";
 import { DIRECT_API, QUERY_KEYS } from "@/utils/constants";
 import { apiErrorMessage } from "@/utils/errors";
-import { folderSearch, formatFileSize, sortFileEntries, type FileEntry, type FileView } from "@/utils/files";
+import { folderSearch, formatFileSize, mediaPreviewType, sortFileEntries, type FileEntry, type FileView } from "@/utils/files";
 import type { SavedConnection } from "../types";
+import { FileActionDialog, FileActions, type FileAction } from "./file-actions";
+import { AddStorageItems } from "./add-storage-items";
 import { FileThumbnail, FileVisual } from "./file-visual";
 
 export function BrowseConnection({
@@ -31,6 +33,7 @@ export function BrowseConnection({
   const [params, setParams] = useSearchParams();
   const folder = params.get("folder") ?? "";
   const view = params.get("view") === "list" ? "list" : "grid";
+  const [action, setAction] = useState<FileAction>();
   const [passphrase, setPassphrase] = useState<string>();
   const locked = connection.provider === "sftp" && passphrase === undefined;
   const listing = useQuery({
@@ -179,6 +182,15 @@ export function BrowseConnection({
               </Button>
             </div>
           )}
+          {entries && !listing.isError && (
+            <AddStorageItems
+              key={folder}
+              connection={connection}
+              folder={folder}
+              passphrase={passphrase}
+              onAdded={listing.refetch}
+            />
+          )}
           {entries?.length === 0 && (
             <StatusMessage title="This folder is empty" />
           )}
@@ -199,28 +211,47 @@ export function BrowseConnection({
                       passphrase={passphrase}
                     />
                   );
-                  const name = (
-                    <span
-                      className="line-clamp-2 wrap-anywhere text-sm leading-snug"
-                      title={entry.name}
-                    >
-                      {entry.name}
+                  const details = (
+                    <span className="grid min-w-0 justify-items-center gap-1">
+                      <span
+                        className="line-clamp-2 wrap-anywhere text-sm leading-snug"
+                        title={entry.name}
+                      >
+                        {entry.name}
+                      </span>
+                      {!entry.directory && (
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          {formatFileSize(entry.size)}
+                        </span>
+                      )}
                     </span>
                   );
                   return (
-                    <li key={path} className="min-w-0">
+                    <li key={path} className="relative min-w-0 pt-7">
+                      <div className="absolute end-0 top-0">
+                        <FileActions entry={entry} path={path} onAction={setAction} />
+                      </div>
                       {entry.directory ? (
                         <Link
                           to={folderSearch(path, view)}
                           className="flex h-full flex-col items-center gap-2 rounded-xl px-2 py-2 text-center hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                         >
                           {visual}
-                          {name}
+                          {details}
                         </Link>
+                      ) : mediaPreviewType(entry) ? (
+                        <button
+                          type="button"
+                          className="flex h-full w-full flex-col items-center gap-2 rounded-xl px-2 py-2 text-center hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          onClick={() => setAction({ kind: "preview", entry, path })}
+                        >
+                          {visual}
+                          {details}
+                        </button>
                       ) : (
                         <div className="flex h-full flex-col items-center gap-2 rounded-xl px-2 py-2 text-center">
                           {visual}
-                          {name}
+                          {details}
                         </div>
                       )}
                     </li>
@@ -241,6 +272,7 @@ export function BrowseConnection({
                       <TableHead scope="col" className="px-3 text-end">
                         Size
                       </TableHead>
+                      <TableHead scope="col" className="w-12"><span className="sr-only">Actions</span></TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -267,6 +299,10 @@ export function BrowseConnection({
                               >
                                 {name}
                               </Link>
+                            ) : mediaPreviewType(entry) ? (
+                              <button type="button" className="flex min-h-11 items-center gap-2 py-2 text-start hover:underline" onClick={() => setAction({ kind: "preview", entry, path })}>
+                                {name}
+                              </button>
                             ) : (
                               <span className="flex min-h-11 items-center gap-2 py-2">
                                 {name}
@@ -276,6 +312,7 @@ export function BrowseConnection({
                           <TableCell className="px-3 text-end text-muted-foreground tabular-nums">
                             {entry.directory ? "—" : formatFileSize(entry.size)}
                           </TableCell>
+                          <TableCell><FileActions entry={entry} path={path} onAction={setAction} /></TableCell>
                         </TableRow>
                       );
                     })}
@@ -284,6 +321,15 @@ export function BrowseConnection({
               </div>
             ))}
         </>
+      )}
+      {action && (
+        <FileActionDialog
+          action={action}
+          connectionId={connection.id}
+          passphrase={passphrase}
+          onClose={() => setAction(undefined)}
+          onDeleted={listing.refetch}
+        />
       )}
     </section>
   );

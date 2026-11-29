@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -128,12 +128,6 @@ export function SharedMountPage() {
         </fieldset>
       </form>
       {error && <FieldError>{error}</FieldError>}
-      <Link
-        to={ROUTES.openServer}
-        className="text-sm underline underline-offset-4"
-      >
-        Back to Open server
-      </Link>
     </section>
   );
 }

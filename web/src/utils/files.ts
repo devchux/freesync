@@ -5,7 +5,7 @@ export type FileView = "grid" | "list";
 
 const fileNameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const fileSizeNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
-const previewExtensions = ["jpg", "jpeg", "png"];
+const previewExtensions = ["jpg", "jpeg", "png", "gif"];
 
 export function formatFileSize(bytes: number) {
   if (bytes < 1024) return `${fileSizeNumber.format(bytes)} B`;
@@ -28,6 +28,16 @@ export function fileExtension(name: string) {
 export function canPreviewFile(entry: FileEntry) {
   return !entry.directory && entry.size > 0 && entry.size <= MAX_PREVIEW_BYTES &&
     previewExtensions.includes(fileExtension(entry.name));
+}
+
+const imageFormats = ["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "ico", "svg"];
+const videoFormats = ["mp4", "m4v", "webm", "mov", "ogv"];
+
+export function mediaPreviewType(entry: FileEntry) {
+  if (entry.directory) return;
+  const extension = fileExtension(entry.name);
+  if (imageFormats.includes(extension)) return "image";
+  if (videoFormats.includes(extension)) return "video";
 }
 
 export function folderSearch(path: string, view: FileView) {

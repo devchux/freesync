@@ -8,12 +8,12 @@ import {
   FileImage,
   FileSpreadsheet,
   FileText,
-  Folder,
   Presentation,
   Video,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import folderImage from "@/assets/folder.png";
 import { api } from "@/lib/axios";
 import type { SavedConnection } from "../types";
 
@@ -95,15 +95,17 @@ export function FileVisual({
   const type = fileTypes.find(({ extensions }) =>
     extensions.includes(fileExtension(entry.name)),
   );
-  const Icon = entry.directory ? Folder : (type?.icon ?? File);
-  const color = entry.directory
-    ? "fill-blue-100 text-blue-600"
-    : (type?.color ?? "text-muted-foreground");
+  const size = compact ? "size-5" : "size-14 sm:size-16";
+  if (entry.directory) {
+    return <img src={folderImage} alt="" className={`${size} shrink-0 object-contain`} />;
+  }
+  const Icon = type?.icon ?? File;
+  const color = type?.color ?? "text-muted-foreground";
   return (
     <Icon
       aria-hidden="true"
       strokeWidth={1.45}
-      className={`${compact ? "size-5" : "size-14 sm:size-16"} ${color}`}
+      className={`${size} ${color}`}
     />
   );
 }

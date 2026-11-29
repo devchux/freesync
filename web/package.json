@@ -17,6 +17,7 @@
     "lucide-react": "^1.83.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "react-dropzone": "^20.2.1",
     "react-hook-form": "^7.92.0",
     "react-router-dom": "^7.18.7",
     "shadcn": "^4.23.1",

@@ -137,6 +137,13 @@ func (s *Storage) write(ctx context.Context, key string, body io.ReadSeeker, rep
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if backend, ok := s.backend.(*storage.SFTP); ok && !replace {
+		err := backend.PutNew(ctx, key, body)
+		if errors.Is(err, storage.ErrFileChanged) {
+			return fmt.Errorf("%w: %q", ErrObjectExists, key)
+		}
+		return err
+	}
 	if writer, ok := s.backend.(conditionalWriter); ok {
 		return s.writeConditional(ctx, writer, key, body, replace)
 	}
@@ -157,6 +164,9 @@ func (s *Storage) write(ctx context.Context, key string, body io.ReadSeeker, rep
 	case !exists && replace:
 		return fmt.Errorf("%w: %q", ErrObjectNotFound, key)
 	default:
+		if backend, ok := s.backend.(*storage.Cloudinary); ok && !replace {
+			return backend.PutNew(ctx, key, body)
+		}
 		return s.backend.Put(ctx, key, body)
 	}
 }

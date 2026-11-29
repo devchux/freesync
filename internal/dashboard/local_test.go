@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -37,7 +38,7 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
 			w.Header().Set("Content-Type", "application/xml")
 			fmt.Fprint(w, "<ListBucketResult><IsTruncated>false</IsTruncated>")
-			if strings.HasPrefix(r.URL.Path, "/browse-bucket") {
+			if strings.HasPrefix(r.URL.Path, "/browse-bucket") && strings.HasPrefix("reports/june.txt", r.URL.Query().Get("prefix")) {
 				fmt.Fprint(w, "<Contents><Key>reports/june.txt</Key><Size>12</Size></Contents>")
 			}
 			for path, data := range objects {
@@ -65,6 +66,9 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 			}
 			objects[r.URL.Path] = data
 			w.WriteHeader(http.StatusOK)
+		case http.MethodDelete:
+			delete(objects, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
 		case http.MethodGet, http.MethodHead:
 			if data, ok := objects[r.URL.Path]; ok {
 				w.Header().Set("ETag", `"test-revision"`)
@@ -152,6 +156,100 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 	root := jsonRequest("POST", "/api/direct/browse", map[string]string{"connectionId": connectionID("Browse")}, 200)
 	if !strings.Contains(string(root), `"name":"reports","directory":true`) {
 		t.Fatalf("unexpected root listing: %s", root)
+	}
+	folderEndpoint := "/api/direct/folders"
+	folderInput := map[string]string{"connectionId": connectionID("Browse"), "folder": "reports", "name": "Invoices"}
+	jsonRequest("POST", folderEndpoint, folderInput, 201)
+	jsonRequest("POST", folderEndpoint, folderInput, 409)
+	folderInput["name"] = "../outside"
+	jsonRequest("POST", folderEndpoint, folderInput, 400)
+
+	upload := func(origin, contents string, want int) {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		for key, value := range map[string]string{"connectionId": connectionID("Browse"), "folder": "reports/Invoices"} {
+			if err := writer.WriteField(key, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		part, err := writer.CreateFormFile("file", "invoice.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(part, contents); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		request("POST", "/api/direct/files", writer.FormDataContentType(), &body, want, origin)
+	}
+	upload("https://example.com", "rejected", 403)
+	upload(ui.URL, "invoice contents", 201)
+	upload(ui.URL, "replacement", 409)
+	listing := jsonRequest("POST", "/api/direct/browse", map[string]string{
+		"connectionId": connectionID("Browse"), "folder": "reports/Invoices",
+	}, 200)
+	if !strings.Contains(string(listing), `"name":"invoice.txt","directory":false,"size":16`) {
+		t.Fatalf("unexpected upload listing: %s", listing)
+	}
+	{
+		transferURL := func(key string, directory, preview bool) string {
+			t.Helper()
+			data := jsonRequest("POST", "/api/direct/files/transfer", map[string]any{
+				"connectionId": connectionID("Browse"), "path": key, "directory": directory, "preview": preview,
+			}, 201)
+			var transfer struct{ URL string }
+			if err := json.Unmarshal(data, &transfer); err != nil || transfer.URL == "" {
+				t.Fatalf("invalid transfer response: %s (%v)", data, err)
+			}
+			return transfer.URL
+		}
+		fileURL := transferURL("reports/Invoices/invoice.txt", false, false)
+		if got := request("GET", fileURL, "", nil, 200, ""); string(got) != "invoice contents" {
+			t.Fatalf("unexpected file download: %q", got)
+		}
+		request("GET", fileURL, "", nil, 404, "")
+		zipData := request("GET", transferURL("reports/Invoices", true, false), "", nil, 200, "")
+		archive, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(archive.File) != 2 || archive.File[0].Name != "Invoices/" || archive.File[1].Name != "Invoices/invoice.txt" {
+			t.Fatalf("unexpected ZIP entries: %+v", archive.File)
+		}
+		providerMu.Lock()
+		objects["/browse-bucket/clip.webm"] = []byte("mock video")
+		providerMu.Unlock()
+		previewRequest, err := http.NewRequest("GET", ui.URL+transferURL("clip.webm", false, true), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previewRequest.Header.Set("Range", "bytes=5-9")
+		previewResponse, err := client.Do(previewRequest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previewBytes, err := io.ReadAll(previewResponse.Body)
+		previewResponse.Body.Close()
+		if err != nil || previewResponse.StatusCode != 206 || previewResponse.Header.Get("Content-Type") != "video/webm" || string(previewBytes) != "video" {
+			t.Fatalf("unexpected video range: %d %q (%v)", previewResponse.StatusCode, previewBytes, err)
+		}
+		jsonRequest("DELETE", "/api/direct/files", map[string]any{
+			"connectionId": connectionID("Browse"), "path": "reports/Invoices", "directory": true,
+		}, 204)
+		jsonRequest("DELETE", "/api/direct/files", map[string]any{
+			"connectionId": connectionID("Browse"), "path": "clip.webm",
+		}, 204)
+		providerMu.Lock()
+		_, invoiceExists := objects["/browse-bucket/reports/Invoices/invoice.txt"]
+		_, folderExists := objects["/browse-bucket/reports/Invoices/"]
+		_, videoExists := objects["/browse-bucket/clip.webm"]
+		providerMu.Unlock()
+		if invoiceExists || folderExists || videoExists {
+			t.Fatal("a deleted item remains in storage")
+		}
 	}
 	var picture bytes.Buffer
 	if err := png.Encode(&picture, image.NewNRGBA(image.Rect(0, 0, 480, 240))); err != nil {

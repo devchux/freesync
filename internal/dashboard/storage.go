@@ -32,14 +32,16 @@ type dashboardMountStatus struct {
 }
 
 type dashboardStorage struct {
-	ctx         context.Context
-	dir         string
-	mountDrive  func(context.Context, drive.MountStorage, *drive.WriteConfig, cache.Config, func(string)) error
-	mu          sync.Mutex
-	status      dashboardMountStatus
-	done        chan struct{}
-	cancelMount context.CancelFunc
-	pending     pendingMount
+	fileMutations sync.Mutex
+	transfers     map[string]fileTransfer
+	ctx           context.Context
+	dir           string
+	mountDrive    func(context.Context, drive.MountStorage, *drive.WriteConfig, cache.Config, func(string)) error
+	mu            sync.Mutex
+	status        dashboardMountStatus
+	done          chan struct{}
+	cancelMount   context.CancelFunc
+	pending       pendingMount
 }
 
 func dashboardJSON(w http.ResponseWriter, status int, value any) {

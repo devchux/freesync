@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Ellipsis } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -19,11 +20,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { STORAGE_PROVIDERS } from "@/utils/constants";
+import { Separator } from "@/components/ui/separator";
+import { QUERY_KEYS, STORAGE_PROVIDERS } from "@/utils/constants";
 import { mountIsActive, mountLabel } from "@/utils/storage";
 import { storageFilesURL } from "@/utils/urls";
 import type { SavedConnection } from "../types";
 import { useMountStatus } from "../hooks/storage";
+import { StorageItemsDialog, storageActions, type StorageAction } from "./add-storage-items";
 import { MountActivity } from "./mount-activity";
 import { MountConnection } from "./mount";
 
@@ -32,6 +35,8 @@ export function ConnectionMounts({
 }: {
   connections: SavedConnection[];
 }) {
+  const queryClient = useQueryClient();
+  const [storageAction, setStorageAction] = useState<{ connection: SavedConnection; mode: StorageAction }>();
   const dialog = useRef<HTMLDialogElement>(null);
   const activeAction = useRef<SavedConnection | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -115,7 +120,7 @@ export function ConnectionMounts({
                       {openPopover === connection.id && (
                         <PopoverContent
                           align="end"
-                          className="w-44 gap-1 motion-reduce:data-open:animate-none"
+                          className="w-48 gap-1 motion-reduce:data-open:animate-none"
                         >
                           <PopoverTitle className="sr-only">
                             Actions for {connection.name}
@@ -140,6 +145,24 @@ export function ConnectionMounts({
                           >
                             Browse files
                           </Link>
+                          <Separator />
+                          {storageActions.map(({ mode, label, icon: Icon }) => (
+                            <Button
+                              key={mode}
+                              type="button"
+                              variant="ghost"
+                              className="justify-start"
+                              aria-haspopup="dialog"
+                              onClick={() => {
+                                flushSync(() => setOpenPopover(null));
+                                trigger.current?.focus();
+                                setStorageAction({ connection, mode });
+                              }}
+                            >
+                              <Icon aria-hidden="true" data-icon="inline-start" />
+                              {label}
+                            </Button>
+                          ))}
                         </PopoverContent>
                       )}
                     </Popover>
@@ -150,6 +173,15 @@ export function ConnectionMounts({
           </TableBody>
         </Table>
       </div>
+
+      {storageAction && (
+        <StorageItemsDialog
+          mode={storageAction.mode}
+          connection={storageAction.connection}
+          onClose={() => setStorageAction(undefined)}
+          onAdded={() => queryClient.invalidateQueries({ queryKey: [...QUERY_KEYS.browse, storageAction.connection.id] })}
+        />
+      )}
 
       <dialog
         ref={dialog}

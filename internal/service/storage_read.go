@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -18,6 +19,10 @@ type DriveEntry struct {
 
 // ReadDir lists the immediate children of a slash-separated remote directory.
 func (s *Storage) ReadDir(ctx context.Context, directory string) ([]DriveEntry, error) {
+	if backend, ok := s.backend.(*storage.SFTP); ok {
+		objects, err := backend.ListDirectory(ctx, directory)
+		return DriveEntries("", objects), err
+	}
 	prefix := directory
 	if prefix != "" {
 		prefix += "/"
@@ -25,6 +30,12 @@ func (s *Storage) ReadDir(ctx context.Context, directory string) ([]DriveEntry, 
 	objects, err := s.List(ctx, prefix)
 	if err != nil {
 		return nil, err
+	}
+	if backend, ok := s.backend.(*storage.Cloudinary); ok {
+		// Preserve public-ID browsing even when the folder API is unavailable.
+		if folders, err := backend.ListFolders(ctx, directory); err == nil {
+			objects = append(objects, folders...)
+		}
 	}
 	return DriveEntries(prefix, objects), nil
 }
@@ -69,4 +80,13 @@ func (s *Storage) ReadRange(ctx context.Context, file storage.FileInfo, offset i
 		buffer = buffer[:remaining]
 	}
 	return s.backend.ReadRange(ctx, file, offset, buffer)
+}
+
+func (s *Storage) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	if backend, ok := s.backend.(interface {
+		Get(context.Context, string) (io.ReadCloser, error)
+	}); ok {
+		return backend.Get(ctx, key)
+	}
+	return nil, errors.New("streaming is unavailable for this storage backend")
 }

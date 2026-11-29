@@ -6,11 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,7 +26,7 @@ import (
 
 func runManagedDrive(action string, args []string) error {
 	flags := flag.NewFlagSet("drive "+action, flag.ContinueOnError)
-	if action == "serve" || action == "restore" {
+	if action == "serve" || action == "restore" || action == "backup-token" {
 		err := managedServer(action, flags, args)
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -58,11 +60,24 @@ func runManagedDrive(action string, args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if (action == "backup" || action == "export") && file == "" {
+		return errors.New("--file is required")
+	}
 	var token string
 	if action == "backup" {
-		token = os.Getenv("FREESYNC_MANAGED_ADMIN_TOKEN")
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return errors.New("run the backup from a terminal to enter the backup token")
+		}
+		fmt.Fprint(os.Stderr, "Backup token: ")
+		value, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return err
+		}
+		token = strings.TrimSpace(string(value))
+		clear(value)
 		if token == "" {
-			return errors.New("set FREESYNC_MANAGED_ADMIN_TOKEN for this operation")
+			return errors.New("backup token is required")
 		}
 	} else {
 		if *email == "" {
@@ -94,9 +109,6 @@ func runManagedDrive(action string, args []string) error {
 	method := http.MethodPost
 	if action == "backup" || action == "export" {
 		method = http.MethodGet
-		if file == "" {
-			return errors.New("--file is required")
-		}
 	}
 	params := url.Values{}
 	if action == "invite" || action == "revoke" {
@@ -109,6 +121,9 @@ func runManagedDrive(action string, args []string) error {
 		}
 	}
 	response, err := client.Request(ctx, method, action, params, nil)
+	if action == "backup" && errors.Is(err, fs.ErrPermission) {
+		return errors.New("backup token was rejected; use the current token for this server")
+	}
 	if err != nil {
 		return err
 	}
@@ -131,11 +146,14 @@ func runManagedDrive(action string, args []string) error {
 func managedServer(action string, flags *flag.FlagSet, args []string) error {
 	dbType := flags.String("db-type", database.SQLite, "database type (sqlite, postgres, or mysql)")
 	dbPath := flags.String("db", "", "SQLite file path or database connection string")
-	storageFile := flags.String("storage", "", "storage settings file, defaults to storage.json")
+	var storageFile string
+	if action != "backup-token" {
+		flags.StringVar(&storageFile, "storage", "", "storage settings file, defaults to storage.json")
+	}
 	var listen, archive string
 	if action == "serve" {
 		flags.StringVar(&listen, "listen", "127.0.0.1:8484", "loopback address for the server")
-	} else {
+	} else if action == "restore" {
 		flags.StringVar(&archive, "file", "", "server backup tar archive")
 	}
 	if err := flags.Parse(args); err != nil {
@@ -156,10 +174,25 @@ func managedServer(action string, flags *flag.FlagSet, args []string) error {
 		*dbPath = filepath.Join(filepath.Dir(settingsFile), "managed.sqlite")
 	}
 	dbConfig := database.Config{Type: backend, Address: *dbPath}
-	if *storageFile == "" {
-		*storageFile = filepath.Join(filepath.Dir(settingsFile), "storage.json")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if action == "backup-token" {
+		db, err := database.Open(ctx, dbConfig)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		token, err := managed.RotateBackupToken(ctx, db, backend)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, token)
+		return err
 	}
-	cfg, err := config.LoadStorageSettings(*storageFile)
+	if storageFile == "" {
+		storageFile = filepath.Join(filepath.Dir(settingsFile), "storage.json")
+	}
+	cfg, err := config.LoadStorageSettings(storageFile)
 	if err != nil {
 		return err
 	}
@@ -167,8 +200,6 @@ func managedServer(action string, flags *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	contents, err := service.NewStorage(ctx, cfg.StorageConfig)
 	if err != nil {
 		return err
@@ -184,7 +215,7 @@ func managedServer(action string, flags *flag.FlagSet, args []string) error {
 		defer file.Close()
 		return managed.Restore(ctx, dbConfig, contents, file)
 	}
-	server, err := hosting.Open(ctx, listen, dbConfig, contents, os.Getenv("FREESYNC_MANAGED_ADMIN_TOKEN"))
+	server, err := hosting.Open(ctx, listen, dbConfig, contents)
 	if err != nil {
 		return err
 	}

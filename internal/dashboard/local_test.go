@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -78,7 +80,6 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "test-key")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
 	t.Setenv("AWS_ENDPOINT_URL_S3", provider.URL)
-	t.Setenv("FREESYNC_MANAGED_ADMIN_TOKEN", "")
 
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -278,6 +279,34 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 		t.Fatalf("unexpected mount status %s", status)
 	}
 
+	requestBackup := func(endpoint, credential string) error {
+		t.Helper()
+		client, err := managed.NewClient(endpoint, "default", credential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := client.Request(ctx, http.MethodGet, "backup", nil, nil)
+		if err != nil {
+			return err
+		}
+		defer body.Close()
+		_, err = io.Copy(io.Discard, body)
+		return err
+	}
+	tokenPath := "/api/local/host/backup-token"
+	request("POST", tokenPath, "", nil, 403, "https://example.com")
+	oldBackupToken := strings.TrimSpace(string(request("POST", tokenPath, "", nil, 200, ui.URL)))
+	if err := requestBackup(server.LocalURL, oldBackupToken); err != nil {
+		t.Fatalf("downloaded token could not authorize a backup: %v", err)
+	}
+	backupToken := strings.TrimSpace(string(request("POST", tokenPath, "", nil, 200, ui.URL)))
+	if err := requestBackup(server.LocalURL, oldBackupToken); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("expected replaced token to be rejected, got %v", err)
+	}
+	if err := requestBackup(server.LocalURL, backupToken); err != nil {
+		t.Fatalf("replacement token could not authorize a backup: %v", err)
+	}
+
 	request("POST", "/api/local/host/backup", "", nil, 403, "https://example.com")
 	archive := request("POST", "/api/local/host/backup", "", nil, 200, ui.URL)
 	jsonRequest("DELETE", "/api/local/host", nil, 202)
@@ -316,6 +345,9 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 	restore(target, 204)
 	restore(target, 422)
 	restored := startHost(target)
+	if err := requestBackup(restored.LocalURL, backupToken); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("expected the restored server to require its own token, got %v", err)
+	}
 	_, token, err = managed.Login(ctx, restored.LocalURL, email, password)
 	if err != nil {
 		t.Fatalf("restored account could not sign in: %v", err)

@@ -52,7 +52,7 @@ func (m managedTestContents) ReadRange(_ context.Context, file storage.FileInfo,
 
 func TestManagedDriveConflictAndRestore(t *testing.T) {
 	ctx := t.Context()
-	const adminToken = "managed-test-administrator"
+	var adminToken string
 	testConfig := func(env, filename string) database.Config {
 		t.Helper()
 		address := os.Getenv(env)
@@ -72,7 +72,13 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { db.Close() })
-		server := httptest.NewServer(route.Managed(&managed.Server{DB: db, DatabaseType: config.Type, Contents: contents, AdminToken: adminToken}))
+		server := httptest.NewServer(route.Managed(&managed.Server{DB: db, DatabaseType: config.Type, Contents: contents}))
+		if adminToken == "" {
+			adminToken, err = managed.RotateBackupToken(ctx, db, config.Type)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 		t.Cleanup(server.Close)
 		return server.URL
 	}

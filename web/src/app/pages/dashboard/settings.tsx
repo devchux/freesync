@@ -27,14 +27,11 @@ export function StorageSettingsPage({
             <CardTitle>Add a connection</CardTitle>
           </CardHeader>
           <CardContent>
-            <ConnectionForm onSaved={() => setAdding(false)} />
-            <Button
-              className="mt-3"
-              variant="ghost"
-              onClick={() => setAdding(false)}
-            >
-              Cancel
-            </Button>
+            <ConnectionForm
+              hasCancel
+              onCancel={() => setAdding(false)}
+              onSaved={() => setAdding(false)}
+            />
           </CardContent>
         </Card>
       )}

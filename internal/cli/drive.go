@@ -18,7 +18,7 @@ import (
 	"github.com/devchux/freesync/internal/service"
 )
 
-const driveUsage = "Usage: freesync drive [setup | mount | list | serve | signup | create | invite | accept | revoke | export | backup | restore] [flags]"
+const driveUsage = "Usage: freesync drive [setup | mount | list | serve | signup | create | invite | accept | revoke | export | backup | backup-token | restore] [flags]"
 
 type driveConnection struct {
 	Backend string `json:"backend"`
@@ -50,7 +50,7 @@ func runDrive(args []string) error {
 			return errors.New("Usage: freesync drive list")
 		}
 		return configureProvider(false)
-	case "serve", "signup", "create", "invite", "accept", "revoke", "export", "backup", "restore":
+	case "serve", "signup", "create", "invite", "accept", "revoke", "export", "backup", "backup-token", "restore":
 		return runManagedDrive(args[0], args[1:])
 	case "setup":
 		var cfg driveConnection

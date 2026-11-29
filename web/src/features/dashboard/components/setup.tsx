@@ -10,10 +10,7 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/select";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
 import type { Provider } from "../api/storage";
 import { useSaveConnection } from "../hooks/storage";
@@ -57,10 +54,20 @@ export const providers: Record<
     fields: [
       { name: "bucket", label: "Bucket name" },
       { name: "endpoint", label: "Endpoint URL", type: "url", optional: true },
-      { name: "region", label: "Signing region", placeholder: "auto for Cloudflare R2" },
+      {
+        name: "region",
+        label: "Signing region",
+        placeholder: "auto for Cloudflare R2",
+      },
       { name: "accessKeyId", label: "Access key ID" },
       { name: "secretAccessKey", label: "Secret access key", type: "password" },
-      { name: "sessionToken", label: "Session token", type: "password", optional: true },
+      {
+        name: "sessionToken",
+        label: "Session token (temporary credentials only)",
+        type: "password",
+        optional: true,
+        placeholder: "Leave blank for standard access keys",
+      },
     ],
   },
   "azure-blob": {
@@ -174,7 +181,15 @@ function readSettings(provider: Provider, data: SetupValues) {
   }
 }
 
-export function DirectStorageSetup({ onSaved }: { onSaved: () => void }) {
+export function DirectStorageSetup({
+  onSaved,
+  hasCancel,
+  onCancel,
+}: {
+  onSaved: () => void;
+  onCancel?: () => void;
+  hasCancel?: boolean;
+}) {
   const {
     control,
     register,
@@ -295,9 +310,16 @@ export function DirectStorageSetup({ onSaved }: { onSaved: () => void }) {
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
-        <Button type="submit" className="self-start">
-          {isSubmitting ? "Saving…" : "Save"}
-        </Button>
+        <div className="flex gap-2">
+          {hasCancel && (
+            <Button variant="ghost" onClick={onCancel}>
+              Cancel
+            </Button>
+          )}
+          <Button type="submit" className="self-start">
+            {isSubmitting ? "Saving…" : "Save"}
+          </Button>
+        </div>
       </fieldset>
     </form>
   );

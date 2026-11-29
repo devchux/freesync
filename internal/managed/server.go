@@ -34,7 +34,6 @@ type Server struct {
 	DB           *sql.DB
 	DatabaseType string
 	Contents     Contents
-	AdminToken   string
 	mu           sync.RWMutex
 	authMu       sync.Mutex
 	authWindow   time.Time
@@ -81,17 +80,26 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 		defer s.mu.Unlock()
 	}
 	if action == "backup" {
-		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if s.AdminToken == "" || subtle.ConstantTimeCompare([]byte(digest(token)), []byte(digest(s.AdminToken))) != 1 {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		switch {
-		case r.Method == http.MethodGet:
-			s.respondError(w, s.archive(w, ctx, drive, true))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+		var hash string
+		err := s.DB.QueryRowContext(ctx, "SELECT token_hash FROM managed_backup_token WHERE id = 1").Scan(&hash)
+		if err != nil {
+			s.respondError(w, err)
+			return
 		}
+		if subtle.ConstantTimeCompare([]byte(digest(token)), []byte(hash)) != 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		s.respondError(w, s.archive(w, ctx, drive, true))
 		return
 	}
 	account, canWrite, err := s.driveAccount(r, drive, action)

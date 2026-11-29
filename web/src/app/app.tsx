@@ -78,7 +78,7 @@ export function App() {
   if (mode === "direct") {
     return (
       <DirectDashboardRoutes dashboard={
-        <DashboardLayout title={modes.direct.title} navigation={<DashboardNavigation mode="direct" />}>
+        <DashboardLayout navigation={<DashboardNavigation mode="direct" />}>
           <Outlet />
         </DashboardLayout>
       } />

@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -141,9 +140,9 @@ func (h *localHost) open(w http.ResponseWriter, r *http.Request, start bool) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	srv, err := hosting.Open(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(settings.Port)), settings.Database, contents, os.Getenv("FREESYNC_MANAGED_ADMIN_TOKEN"))
+	srv, err := hosting.Open(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(settings.Port)), settings.Database, contents)
 	if err != nil {
-		http.Error(w, "Couldn’t start the server. Check the database, port, and admin token settings", http.StatusUnprocessableEntity)
+		http.Error(w, "Couldn’t start the server. Check the database and port settings", http.StatusUnprocessableEntity)
 		return
 	}
 	run, stop := context.WithCancel(h.ctx)
@@ -186,6 +185,28 @@ func (h *localHost) wait() {
 	if done != nil {
 		<-done
 	}
+}
+
+func (h *localHost) downloadBackupToken(w http.ResponseWriter, r *http.Request) {
+	if !localMutation(w, r) {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.status.State != "running" {
+		http.Error(w, "Start the local server before generating a backup token", http.StatusConflict)
+		return
+	}
+	token, err := managed.RotateBackupToken(r.Context(), h.server.API.DB, h.server.API.DatabaseType)
+	if err != nil {
+		http.Error(w, "Couldn’t generate a backup token", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="freesync-backup-token.txt"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = io.WriteString(w, token+"\n")
 }
 
 func (h *localHost) backup(w http.ResponseWriter, r *http.Request) {

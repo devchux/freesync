@@ -42,10 +42,14 @@ async function submitSettings<T>(
       throw new Error(
         "This connection is no longer available. Reload your connections.",
       );
-    if (status === 422)
+    if (status === 422) {
+      const message = isAxiosError<{ message?: string }>(error)
+        ? error.response?.data?.message
+        : undefined;
       throw new Error(
-        "Couldn’t connect. Check the provider settings and credentials, then try again.",
+        message || "Couldn’t connect. Check the provider settings and credentials, then try again.",
       );
+    }
     if (status === 400)
       throw new Error(
         action === "connections"

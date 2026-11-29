@@ -72,6 +72,27 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
     }
   }
 
+  async function downloadBackupToken() {
+    setError("");
+    setMessage("");
+    setPending(true);
+    try {
+      const { data } = await api.post<string>(`${localAPI}/host/backup-token`, undefined, {
+        responseType: "text",
+      });
+      const url = URL.createObjectURL(new Blob([data], { type: "text/plain" }));
+      const download = document.createElement("a");
+      download.href = url;
+      download.download = "freesync-backup-token.txt";
+      download.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (cause) {
+      setError(localError(cause, "Couldn’t generate the backup token. Try again."));
+    } finally {
+      setPending(false);
+    }
+  }
+
   async function stop() {
     setError("");
     setMessage("");
@@ -95,7 +116,11 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
           {host.data?.publicUrl
             ? <p className="text-sm">Join address <a className="break-all underline" href={host.data?.publicUrl}>{host.data?.publicUrl}</a></p>
             : <p className="text-sm text-muted-foreground">To let people on other computers join, put the server behind an HTTPS reverse proxy.</p>}
+          <p className="text-sm text-muted-foreground">To back up from the CLI, download a token and save it securely. Generating a token replaces the previous one.</p>
           <div className="flex flex-wrap gap-3">
+            <Button type="button" variant="outline" disabled={pending} onClick={() => void downloadBackupToken()}>
+              Generate backup token
+            </Button>
             <form action={`${localAPI}/host/backup`} method="post">
               <Button type="submit" variant="outline">Download backup</Button>
             </form>

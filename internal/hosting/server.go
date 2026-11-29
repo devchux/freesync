@@ -19,10 +19,7 @@ type Server struct {
 	closeDB  func() error
 }
 
-func Open(ctx context.Context, listen string, cfg database.Config, contents managed.Contents, token string) (*Server, error) {
-	if token != "" && len(token) < 32 {
-		return nil, errors.New("set FREESYNC_MANAGED_ADMIN_TOKEN to a random secret of at least 32 characters")
-	}
+func Open(ctx context.Context, listen string, cfg database.Config, contents managed.Contents) (*Server, error) {
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
 		return nil, errors.New("--listen requires a loopback IP address and port")
@@ -36,7 +33,7 @@ func Open(ctx context.Context, listen string, cfg database.Config, contents mana
 		listener.Close()
 		return nil, err
 	}
-	api := &managed.Server{DB: db, DatabaseType: cfg.Type, Contents: contents, AdminToken: token}
+	api := &managed.Server{DB: db, DatabaseType: cfg.Type, Contents: contents}
 	handler := route.Dashboard(route.ManagedDrives, route.Managed(api))
 	return &Server{api, listener, &http.Server{Addr: listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}, db.Close}, nil
 }

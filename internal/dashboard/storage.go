@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aws/smithy-go"
 	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/drive"
@@ -155,7 +157,11 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 		_, err = store.List(ctx, "")
 	}
 	if err != nil {
-		w.WriteHeader(http.StatusUnprocessableEntity)
+		if cfg.Provider == service.StorageS3 {
+			dashboardJSON(w, http.StatusUnprocessableEntity, map[string]string{"message": s3ConnectionMessage(err)})
+		} else {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		}
 		return
 	}
 	if save {
@@ -268,4 +274,30 @@ func prepareDashboardStorage(cfg config.StorageSettings, passphrase []byte) (con
 		return cfg, err
 	}
 	return config.LoadStorageSignerWithPassphrase(cfg, passphrase, false)
+}
+
+func s3ConnectionMessage(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "The S3 endpoint timed out. Check the endpoint URL and network connection."
+	}
+	var apiError smithy.APIError
+	if errors.As(err, &apiError) {
+		switch apiError.ErrorCode() {
+		case "NoSuchBucket", "NotFound":
+			return "The S3 provider couldn’t find the bucket. Check the bucket name and endpoint."
+		case "AccessDenied", "Forbidden":
+			return "The S3 provider denied access. Check that the access key has permission to list this bucket."
+		case "InvalidAccessKeyId", "InvalidToken", "ExpiredToken":
+			return "The S3 provider rejected the credentials. Check the access key ID and any session token."
+		case "SignatureDoesNotMatch", "AuthorizationHeaderMalformed":
+			return "The S3 provider rejected the request signature. Check the secret access key, signing region, and endpoint."
+		case "PermanentRedirect", "IncorrectEndpoint":
+			return "The S3 provider expects a different endpoint. Check the endpoint and signing region for this bucket."
+		}
+	}
+	var networkError net.Error
+	if errors.As(err, &networkError) {
+		return "FreeSync couldn’t reach the S3 endpoint. Check the URL and network connection."
+	}
+	return "Couldn’t list the S3 bucket. Check the endpoint, bucket name, signing region, and access keys."
 }

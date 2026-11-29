@@ -1,3 +1,4 @@
+import { AUTH_API, FULL_NAME_MAX_BYTES, PASSWORD_MAX_BYTES, PASSWORD_MIN_BYTES, ROUTES } from "@/utils/constants";
 import { useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { isAxiosError } from "axios";
@@ -12,7 +13,7 @@ export function SignupPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const requested = location.state?.returnTo;
-  const returnTo = typeof requested === "string" && requested.startsWith("/invite/") ? requested : "/login";
+  const returnTo = typeof requested === "string" && requested.startsWith(`${ROUTES.invite}/`) ? requested : ROUTES.login;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
@@ -22,19 +23,20 @@ export function SignupPage() {
     const fullName = String(form.get("fullName") ?? "").trim();
     const email = String(form.get("email") ?? "").trim();
     const password = String(form.get("password") ?? "");
-    if (!fullName || new TextEncoder().encode(fullName).length > 255) {
-      setError("Enter a full name of up to 255 bytes.");
+    const encoder = new TextEncoder();
+    if (!fullName || encoder.encode(fullName).length > FULL_NAME_MAX_BYTES) {
+      setError(`Enter a full name of up to ${FULL_NAME_MAX_BYTES} bytes.`);
       return;
     }
-    const length = new TextEncoder().encode(password).length;
-    if (length < 12 || length > 72) {
-      setError("Use a password between 12 and 72 bytes.");
+    const length = encoder.encode(password).length;
+    if (length < PASSWORD_MIN_BYTES || length > PASSWORD_MAX_BYTES) {
+      setError(`Use a password between ${PASSWORD_MIN_BYTES} and ${PASSWORD_MAX_BYTES} bytes.`);
       return;
     }
     setError("");
     setPending(true);
     try {
-      await api.post("/auth/signup", { fullName, email, password });
+      await api.post(`${AUTH_API}/signup`, { fullName, email, password });
       toast.add({ title: "Account created. Sign in to continue." });
       navigate(returnTo, { replace: true });
     } catch (cause) {

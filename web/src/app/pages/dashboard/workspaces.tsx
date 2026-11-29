@@ -1,3 +1,6 @@
+import { ROUTES } from "@/utils/constants";
+import { loadRecentServers, rememberRecentServer } from "@/utils/browser";
+import { parseServerAddress } from "@/utils/urls";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -6,46 +9,18 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useHostStatus } from "@/features/dashboard/hooks/host";
 
-const recentKey = "freesync.recent-servers";
-
-function serverAddress(value: string) {
-  const url = new URL(value);
-  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if ((url.protocol !== "https:" && !(loopback && url.protocol === "http:")) || url.username || url.password) {
-    throw new Error("Invalid server address");
-  }
-  return url;
-}
-
-function recentServers(): string[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(recentKey) ?? "[]");
-    if (!Array.isArray(saved)) return [];
-    return saved.filter((address): address is string => {
-      if (typeof address !== "string") return false;
-      try { return serverAddress(address).origin === address; } catch { return false; }
-    }).slice(0, 5);
-  } catch { return []; }
-}
-
-export function SharedWorkspacesPage({ onboarding = false }: { onboarding?: boolean }) {
+export function SharedWorkspacesPage({ onboarding = false, openServerPage = false }: { onboarding?: boolean; openServerPage?: boolean }) {
   const host = useHostStatus();
-  const [recent, setRecent] = useState(recentServers);
+  const [recent, setRecent] = useState(loadRecentServers);
   const [error, setError] = useState("");
   const local = host.data?.state === "running" ? host.data.localUrl : undefined;
-
-  function remember(origin: string) {
-    const next = [origin, ...recent.filter((saved) => saved !== origin)].slice(0, 5);
-    setRecent(next);
-    try { localStorage.setItem(recentKey, JSON.stringify(next)); } catch { /* Opening a server still works. */ }
-  }
 
   function openServer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const address = String(new FormData(event.currentTarget).get("address") ?? "").trim();
     try {
-      const url = serverAddress(address);
-      remember(url.origin);
+      const url = parseServerAddress(address);
+      setRecent(rememberRecentServer(url.origin, recent));
       window.location.assign(url.href);
     } catch {
       setError("Enter an HTTPS server address. Use HTTP only for a server on this computer.");
@@ -56,7 +31,7 @@ export function SharedWorkspacesPage({ onboarding = false }: { onboarding?: bool
     <section className="grid w-full max-w-2xl gap-5">
       <header className="dashboard-heading">
         <div>
-          <h1>{onboarding ? "Join a workspace" : "Shared drives"}</h1>
+          <h1>{onboarding ? "Join a workspace" : openServerPage ? "Open server" : "Shared drives"}</h1>
           <p>Open a FreeSync server to find your drives and invitations.</p>
         </div>
       </header>
@@ -93,8 +68,8 @@ export function SharedWorkspacesPage({ onboarding = false }: { onboarding?: bool
             </Card>
           )}
           <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
-            <Link className="underline underline-offset-4" to="/mount">Enter a drive manually</Link>
-            {!local && <Link className="underline underline-offset-4" to="/settings/sharing">Set up sharing</Link>}
+            <Link className="underline underline-offset-4" to={ROUTES.mountDrive}>Enter a drive manually</Link>
+            {!local && <Link className="underline underline-offset-4" to={ROUTES.sharing}>Set up sharing</Link>}
           </div>
         </>
       )}

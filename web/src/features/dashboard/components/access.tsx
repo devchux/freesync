@@ -1,3 +1,4 @@
+import { QUERY_KEYS } from "@/utils/constants";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -15,14 +16,14 @@ export function DriveAccess({ drive }: { drive: string }) {
   const [error, setError] = useState("");
   const [link, setLink] = useState("");
   const members = useQuery({
-    queryKey: ["dashboard", "managed", "members", drive],
+    queryKey: [...QUERY_KEYS.members, drive],
     queryFn: ({ signal }) => loadMembers(drive, signal),
     enabled: open,
     gcTime: 0,
   });
 
   const invitations = useQuery({
-    queryKey: ["dashboard", "managed", "invite-links", drive],
+    queryKey: [...QUERY_KEYS.inviteLinks, drive],
     queryFn: ({ signal }) => loadInviteLinks(drive, signal),
     enabled: open,
     gcTime: 0,

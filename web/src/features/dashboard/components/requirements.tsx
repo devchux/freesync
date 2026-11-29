@@ -1,6 +1,5 @@
+import { FREESYNC_SETUP_GUIDE } from "@/utils/constants";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-
-const guide = "https://github.com/devchux/freesync#readme";
 
 export function MountRequirements({ platform }: { platform?: string }) {
   return (
@@ -35,7 +34,7 @@ export function MountRequirements({ platform }: { platform?: string }) {
         {!["darwin", "windows", "linux"].includes(platform ?? "") && (
           <p>See the setup guide for the filesystem driver and FreeSync build for your operating system.</p>
         )}
-        <a className="mt-3 inline-block underline" href={guide} target="_blank" rel="noreferrer">FreeSync setup guide</a>
+        <a className="mt-3 inline-block underline" href={FREESYNC_SETUP_GUIDE} target="_blank" rel="noreferrer">FreeSync setup guide</a>
       </AlertDescription>
     </Alert>
   );

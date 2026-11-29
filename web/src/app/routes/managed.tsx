@@ -1,3 +1,4 @@
+import { ROUTES } from "@/utils/constants";
 import { Layers3 } from "lucide-react";
 import { Navigate, NavLink, Route, Routes } from "react-router-dom";
 import { useManagedDrives } from "@/features/dashboard/hooks/drives";
@@ -38,31 +39,50 @@ export function ManagedDashboardRoutes() {
     return (
       <Routes>
         <Route
-          path="/login"
+          path={ROUTES.login}
           element={<LoginPage onSuccess={() => void refresh()} />}
         />
-        <Route path="/authorize" element={<AuthorizeMountPage signedIn={false} onSignIn={() => void refresh()} />} />
-        <Route path="/invite/:drive" element={<InvitePage />} />
-        <Route path="/signup" element={<SignupPage />} />
-        <Route path="*" element={<Navigate replace to="/login" />} />
+        <Route
+          path={ROUTES.authorize}
+          element={
+            <AuthorizeMountPage
+              signedIn={false}
+              onSignIn={() => void refresh()}
+            />
+          }
+        />
+        <Route path={`${ROUTES.invite}/:drive`} element={<InvitePage />} />
+        <Route path={ROUTES.signup} element={<SignupPage />} />
+        <Route path="*" element={<Navigate replace to={ROUTES.login} />} />
       </Routes>
     );
   }
 
   return (
     <Routes>
-      <Route path="/" element={
-        <DashboardLayout title="Shared drives" navigation={
-          <NavLink to="/" end className="dashboard-link">
-            <Layers3 aria-hidden="true" className="size-4 shrink-0" />
-            Shared drives
-          </NavLink>
-        }>
-          <ManagedDrivesPage />
-        </DashboardLayout>
-      } />
-      <Route path="/invite/:drive" element={<InvitePage />} />
-      <Route path="/authorize" element={<AuthorizeMountPage signedIn onSignIn={() => void refresh()} />} />
+      <Route
+        path="/"
+        element={
+          <DashboardLayout
+            title="Shared drives"
+            navigation={
+              <NavLink to="/" end className="dashboard-link">
+                <Layers3 aria-hidden="true" className="size-4 shrink-0" />
+                Shared drives
+              </NavLink>
+            }
+          >
+            <ManagedDrivesPage />
+          </DashboardLayout>
+        }
+      />
+      <Route path={`${ROUTES.invite}/:drive`} element={<InvitePage />} />
+      <Route
+        path={ROUTES.authorize}
+        element={
+          <AuthorizeMountPage signedIn onSignIn={() => void refresh()} />
+        }
+      />
       <Route path="*" element={<Navigate replace to="/" />} />
     </Routes>
   );

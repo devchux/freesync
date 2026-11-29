@@ -5,7 +5,10 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { StatusMessage } from "@/components/ui/status";
 import { api } from "@/lib/axios";
-import { localAPI, localError } from "@/features/dashboard/api/local";
+import { LOCAL_API, ROUTES } from "@/utils/constants";
+import { apiErrorMessage } from "@/utils/errors";
+import { mountIsActive } from "@/utils/storage";
+import { MountActivity } from "@/features/dashboard/components/mount-activity";
 import { MountRequirements } from "@/features/dashboard/components/requirements";
 import { useMountStatus } from "@/features/dashboard/hooks/storage";
 
@@ -15,7 +18,7 @@ export function SharedMountPage() {
   const status = useMountStatus();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const busy = status.data?.state === "starting" || status.data?.state === "mounted";
+  const busy = mountIsActive(status.data);
 
   const { hash } = useLocation();
   const completed = useRef("");
@@ -27,11 +30,20 @@ export function SharedMountPage() {
     const state = result.get("state");
     if (!code || !state || completed.current === state) return;
     completed.current = state;
-    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    window.history.replaceState(
+      window.history.state,
+      "",
+      window.location.pathname + window.location.search,
+    );
     setPending(true);
-    api.post(`${localAPI}/mount/complete`, { code, state })
+    api
+      .post(`${LOCAL_API}/mount/complete`, { code, state })
       .then(() => refresh())
-      .catch((cause) => setError(localError(cause, "Couldn’t mount the drive. Start again.")))
+      .catch((cause) =>
+        setError(
+          apiErrorMessage(cause, "Couldn’t mount the drive. Start again."),
+        ),
+      )
       .finally(() => setPending(false));
   }, [hash, refresh]);
 
@@ -41,14 +53,22 @@ export function SharedMountPage() {
     setPending(true);
     setError("");
     try {
-      const { data } = await api.post<{ url: string }>(`${localAPI}/mount/authorize`, {
-        server: String(values.get("server") ?? "").trim(),
-        drive: String(values.get("drive") ?? "").trim(),
-        writable: values.has("writable"),
-      });
+      const { data } = await api.post<{ url: string }>(
+        `${LOCAL_API}/mount/authorize`,
+        {
+          server: String(values.get("server") ?? "").trim(),
+          drive: String(values.get("drive") ?? "").trim(),
+          writable: values.has("writable"),
+        },
+      );
       window.location.assign(data.url);
     } catch (cause) {
-      setError(localError(cause, "Couldn’t start mount authorization. Try again."));
+      setError(
+        apiErrorMessage(
+          cause,
+          "Couldn’t start mount authorization. Try again.",
+        ),
+      );
       setPending(false);
     }
   }
@@ -58,24 +78,62 @@ export function SharedMountPage() {
       <header className="dashboard-heading">
         <h1>Mount a shared drive</h1>
       </header>
-      {status.data?.supported === false ? <MountRequirements platform={status.data.platform} /> :
-        <p className="text-sm text-muted-foreground">Authorize the mount on the FreeSync server. If you’re already signed in there, you can use that session.</p>}
-      {status.data?.state === "mounted" && <StatusMessage title="Drive mounted">
-        Open <code className="break-all">{status.data.location}</code> in your file manager.
-      </StatusMessage>}
-      {status.data?.state === "starting" && <StatusMessage loading title="Mounting…" />}
-      {status.data?.state === "error" && <StatusMessage error title="Couldn’t mount the drive">Check the FreeSync terminal for details, then try again.</StatusMessage>}
-      {status.isError && <StatusMessage error title="Couldn’t check mount status">FreeSync will retry automatically.</StatusMessage>}
+      {status.data?.supported === false ? (
+        <MountRequirements platform={status.data.platform} />
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          Authorize the mount on the FreeSync server. If you’re already signed
+          in there, you can use that session.
+        </p>
+      )}
+      <MountActivity status={status.data} />
+      {status.isError && (
+        <StatusMessage error title="Couldn’t check mount status">
+          FreeSync will retry automatically.
+        </StatusMessage>
+      )}
       <form onSubmit={mount}>
-        <fieldset disabled={pending || busy || !status.data?.supported || status.isError} className="grid min-w-0 gap-4">
-          <Field><FieldLabel htmlFor="mount-server">Server address</FieldLabel><Input id="mount-server" name="server" type="url" defaultValue={server} required /></Field>
-          <Field><FieldLabel htmlFor="mount-drive">Drive name</FieldLabel><Input id="mount-drive" name="drive" defaultValue={params.get("drive") ?? ""} required /></Field>
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="writable" /> Allow editing from this computer</label>
-          <Button className="justify-self-start" type="submit">{pending ? "Connecting…" : "Continue to authorization"}</Button>
+        <fieldset
+          disabled={
+            pending || busy || !status.data?.supported || status.isError
+          }
+          className="grid min-w-0 gap-4"
+        >
+          <Field>
+            <FieldLabel htmlFor="mount-server">Server address</FieldLabel>
+            <Input
+              id="mount-server"
+              name="server"
+              type="url"
+              defaultValue={server}
+              required
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="mount-drive">Drive name</FieldLabel>
+            <Input
+              id="mount-drive"
+              name="drive"
+              defaultValue={params.get("drive") ?? ""}
+              required
+            />
+          </Field>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="writable" /> Allow editing from this
+            computer
+          </label>
+          <Button className="justify-self-start" type="submit">
+            {pending ? "Connecting…" : "Continue to authorization"}
+          </Button>
         </fieldset>
       </form>
       {error && <FieldError>{error}</FieldError>}
-      <Link to="/shared" className="text-sm underline underline-offset-4">Back to Shared drives</Link>
+      <Link
+        to={ROUTES.openServer}
+        className="text-sm underline underline-offset-4"
+      >
+        Back to Open server
+      </Link>
     </section>
   );
 }

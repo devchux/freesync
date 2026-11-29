@@ -35,7 +35,8 @@ func (d *dashboardStorage) mountAuthorized(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Mounting requires a mount-enabled FreeSync build", http.StatusNotImplemented)
 		return
 	}
-	if !d.reserveMount("") {
+	mountCtx := d.reserveMount("")
+	if mountCtx == nil {
 		http.Error(w, "A drive is already mounted or starting", http.StatusConflict)
 		return
 	}
@@ -47,8 +48,17 @@ func (d *dashboardStorage) mountAuthorized(w http.ResponseWriter, r *http.Reques
 	}()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	detach := context.AfterFunc(mountCtx, cancel)
+	defer detach()
 	client, err := managed.NewClient(server, name, token)
-	if err != nil || client.CheckAccess(ctx) != nil {
+	if err == nil {
+		err = client.CheckAccess(ctx)
+	}
+	if ctx.Err() != nil {
+		w.WriteHeader(http.StatusRequestTimeout)
+		return
+	}
+	if err != nil {
 		http.Error(w, "Couldn’t access this drive. Check its name and accept any pending invitation", http.StatusForbidden)
 		return
 	}
@@ -70,11 +80,11 @@ func (d *dashboardStorage) mountAuthorized(w http.ResponseWriter, r *http.Reques
 		}
 		writes = &drive.WriteConfig{SpoolDir: spool, Database: db}
 	}
-	if ctx.Err() != nil || d.ctx.Err() != nil {
+	if ctx.Err() != nil || mountCtx.Err() != nil {
 		w.WriteHeader(http.StatusRequestTimeout)
 		return
 	}
-	d.launchMount(client, writes, "")
+	d.launchMount(mountCtx, client, writes, "")
 	started = true
 	w.WriteHeader(http.StatusAccepted)
 }

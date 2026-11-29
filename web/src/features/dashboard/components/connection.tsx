@@ -1,24 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { connectionsKey } from "../hooks/storage";
+import { QUERY_KEYS } from "@/utils/constants";
 import { DirectStorageSetup } from "./setup";
 
-export function ConnectionForm({
-  onSaved,
-  onCancel,
-  hasCancel,
-}: {
-  onSaved?: () => void;
-  onCancel?: () => void;
-  hasCancel?: boolean;
-}) {
+export function ConnectionForm({ onSaved }: { onSaved?: () => void }) {
   const client = useQueryClient();
   return (
     <DirectStorageSetup
-      hasCancel={hasCancel}
-      onCancel={onCancel}
       onSaved={() => {
+        void client.invalidateQueries({ queryKey: QUERY_KEYS.connections });
         onSaved?.();
-        void client.invalidateQueries({ queryKey: connectionsKey });
       }}
     />
   );

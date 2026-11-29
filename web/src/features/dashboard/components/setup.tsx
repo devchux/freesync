@@ -12,190 +12,17 @@ import {
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
-import type { Provider } from "../api/storage";
+import { STORAGE_PROVIDERS, type StorageSetupValues } from "@/utils/constants";
+import { readStorageSettings, validateStorageField } from "@/utils/storage";
 import { useSaveConnection } from "../hooks/storage";
 
-type FieldName =
-  | "bucket"
-  | "endpoint"
-  | "region"
-  | "accessKeyId"
-  | "secretAccessKey"
-  | "sessionToken"
-  | "url"
-  | "container"
-  | "address"
-  | "user"
-  | "root"
-  | "key"
-  | "passphrase"
-  | "hosts"
-  | "cloud"
-  | "apiKey"
-  | "secret";
-type SetupValues = { provider: Provider | ""; name: string } & Partial<
-  Record<FieldName, string>
->;
-type ProviderField = {
-  name: FieldName;
-  label: string;
-  type?: string;
-  optional?: boolean;
-  placeholder?: string;
-};
-
-export const providers: Record<
-  Provider,
-  { label: string; hint: string; fields: ProviderField[] }
-> = {
-  s3: {
-    label: "S3-compatible storage",
-    hint: "Use the access keys issued by your storage provider. FreeSync saves them in your system credential store.",
-    fields: [
-      { name: "bucket", label: "Bucket name" },
-      { name: "endpoint", label: "Endpoint URL", type: "url", optional: true },
-      {
-        name: "region",
-        label: "Signing region",
-        placeholder: "auto for Cloudflare R2",
-      },
-      { name: "accessKeyId", label: "Access key ID" },
-      { name: "secretAccessKey", label: "Secret access key", type: "password" },
-      {
-        name: "sessionToken",
-        label: "Session token (temporary credentials only)",
-        type: "password",
-        optional: true,
-        placeholder: "Leave blank for standard access keys",
-      },
-    ],
-  },
-  "azure-blob": {
-    label: "Azure Blob Storage",
-    hint: "Uses the Azure credentials available to FreeSync on this computer.",
-    fields: [
-      { name: "url", label: "Storage account URL", type: "url" },
-      { name: "container", label: "Container name" },
-    ],
-  },
-  sftp: {
-    label: "SFTP",
-    hint: "Use a local SSH private key and a known hosts file. If your key has a passphrase, you’ll enter it again when mounting.",
-    fields: [
-      { name: "address", label: "Server address (host:port)" },
-      { name: "user", label: "SSH username" },
-      { name: "root", label: "Remote directory" },
-      { name: "key", label: "Private key file path" },
-      {
-        name: "passphrase",
-        label: "Private key passphrase",
-        type: "password",
-        optional: true,
-      },
-      {
-        name: "hosts",
-        label: "Known hosts file path",
-        placeholder: "~/.ssh/known_hosts",
-        optional: true,
-      },
-    ],
-  },
-  cloudinary: {
-    label: "Cloudinary",
-    hint: "Use the API credentials for your Cloudinary product environment.",
-    fields: [
-      { name: "cloud", label: "Cloud name" },
-      { name: "apiKey", label: "API key" },
-      { name: "secret", label: "API secret", type: "password" },
-    ],
-  },
-};
-
-function validateField(field: ProviderField, value?: string) {
-  const text = value?.trim() ?? "";
-  if (!text)
-    return field.optional || `Enter a value for ${field.label.toLowerCase()}.`;
-  if (field.type === "url") {
-    try {
-      const url = new URL(text);
-      if (
-        (url.protocol === "https:" ||
-          (field.name === "endpoint" && url.protocol === "http:")) &&
-        url.hostname &&
-        !url.username &&
-        !url.password &&
-        !text.includes("?") &&
-        !text.includes("#")
-      )
-        return true;
-    } catch {
-      // Invalid URLs use the same guidance as unsupported URLs.
-    }
-    if (field.name === "endpoint")
-      return "Enter an HTTP or HTTPS endpoint URL without credentials, a query, or a fragment.";
-    return "Enter an HTTPS storage account URL without credentials, a query, or a fragment.";
-  }
-  return true;
-}
-
-function readSettings(provider: Provider, data: SetupValues) {
-  const get = (name: FieldName) => data[name]?.trim() ?? "";
-  switch (provider) {
-    case "s3":
-      return {
-        provider,
-        s3: {
-          bucket: get("bucket"),
-          endpoint: get("endpoint"),
-          region: get("region"),
-          accessKeyId: get("accessKeyId"),
-          secretAccessKey: get("secretAccessKey"),
-          sessionToken: get("sessionToken"),
-        },
-      };
-    case "azure-blob":
-      return {
-        provider,
-        azureBlob: { serviceURL: get("url"), container: get("container") },
-      };
-    case "sftp":
-      return {
-        provider,
-        privateKeyFile: get("key"),
-        sftp: {
-          address: get("address"),
-          user: get("user"),
-          root: get("root"),
-          knownHostsFile: get("hosts"),
-        },
-      };
-    case "cloudinary":
-      return {
-        provider,
-        cloudinary: {
-          cloudName: get("cloud"),
-          apiKey: get("apiKey"),
-          apiSecret: get("secret"),
-        },
-      };
-  }
-}
-
-export function DirectStorageSetup({
-  onSaved,
-  hasCancel,
-  onCancel,
-}: {
-  onSaved: () => void;
-  onCancel?: () => void;
-  hasCancel?: boolean;
-}) {
+export function DirectStorageSetup({ onSaved }: { onSaved: () => void }) {
   const {
     control,
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
-  } = useForm<SetupValues>({
+  } = useForm<StorageSetupValues>({
     defaultValues: { provider: "", name: "" },
     shouldUnregister: true,
   });
@@ -203,13 +30,13 @@ export function DirectStorageSetup({
   const [error, setError] = useState("");
   const save = useSaveConnection();
 
-  const submit: SubmitHandler<SetupValues> = async (data) => {
+  const submit: SubmitHandler<StorageSetupValues> = async (data) => {
     if (!data.provider) return;
     setError("");
     try {
       await save.mutateAsync({
         name: data.name.trim(),
-        settings: readSettings(data.provider, data),
+        settings: readStorageSettings(data.provider, data),
         passphrase: data.passphrase ?? "",
       });
       toast.add({ title: "Storage connection saved" });
@@ -221,7 +48,7 @@ export function DirectStorageSetup({
     }
   };
 
-  const selected = provider ? providers[provider] : undefined;
+  const selected = provider ? STORAGE_PROVIDERS[provider] : undefined;
   return (
     <form noValidate onSubmit={handleSubmit(submit)}>
       <fieldset disabled={isSubmitting} className="flex min-w-0 flex-col gap-4">
@@ -263,7 +90,7 @@ export function DirectStorageSetup({
               <NativeSelectOption value="" disabled>
                 Choose a provider
               </NativeSelectOption>
-              {Object.entries(providers).map(([value, item]) => (
+              {Object.entries(STORAGE_PROVIDERS).map(([value, item]) => (
                 <NativeSelectOption key={value} value={value}>
                   {item.label}
                 </NativeSelectOption>
@@ -293,7 +120,7 @@ export function DirectStorageSetup({
                   aria-invalid={Boolean(error)}
                   aria-describedby={error ? `${id}-error` : undefined}
                   {...register(field.name, {
-                    validate: (value) => validateField(field, value),
+                    validate: (value) => validateStorageField(field, value),
                   })}
                 />
                 {error && (
@@ -310,16 +137,9 @@ export function DirectStorageSetup({
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
-        <div className="flex gap-2">
-          {hasCancel && (
-            <Button variant="ghost" onClick={onCancel}>
-              Cancel
-            </Button>
-          )}
-          <Button type="submit" className="self-start">
-            {isSubmitting ? "Saving…" : "Save"}
-          </Button>
-        </div>
+        <Button type="submit" className="self-start">
+          {isSubmitting ? "Checking and saving…" : "Save connection"}
+        </Button>
       </fieldset>
     </form>
   );

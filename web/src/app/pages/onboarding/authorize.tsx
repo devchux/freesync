@@ -1,3 +1,5 @@
+import { ROUTES } from "@/utils/constants";
+import { AUTH_API } from "@/utils/constants";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { OnboardingLayout } from "@/app/layouts/onboarding";
@@ -16,7 +18,7 @@ export function AuthorizeMountPage({ signedIn, onSignIn }: { signedIn: boolean; 
   const writable = params.get("write") === "true";
   const callback = URL.canParse(params.get("callback") ?? "") ? new URL(params.get("callback")!) : null;
   const valid = drive && /^[0-9a-f]{64}$/.test(challenge) && state && callback?.protocol === "http:" &&
-    callback.hostname === "127.0.0.1" && callback.pathname === "/mount" &&
+    callback.hostname === "127.0.0.1" && callback.pathname === ROUTES.mountDrive &&
     !callback.username && !callback.password && !callback.search && !callback.hash;
 
   async function approve() {
@@ -24,7 +26,7 @@ export function AuthorizeMountPage({ signedIn, onSignIn }: { signedIn: boolean; 
     setPending(true);
     setError("");
     try {
-      const { data } = await api.post<{ code: string }>("/auth/mount/approve", { drive, challenge, writable });
+      const { data } = await api.post<{ code: string }>(`${AUTH_API}/mount/approve`, { drive, challenge, writable });
       callback.hash = new URLSearchParams({ code: data.code, state }).toString();
       window.location.replace(callback.href);
     } catch {

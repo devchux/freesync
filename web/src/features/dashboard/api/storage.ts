@@ -1,23 +1,19 @@
 import { isAxiosError } from "axios";
 import { api } from "@/lib/axios";
 
-export type Provider = "s3" | "azure-blob" | "sftp" | "cloudinary";
+import { DIRECT_API, LOCAL_API, type Provider } from "@/utils/constants";
+import type { MountStatus, SavedConnection } from "../types";
 type Settings = { provider: Provider } & Record<string, unknown>;
 type ConnectionInput = { settings: Settings; passphrase: string };
 
-export type MountStatus = {
-  state: "idle" | "starting" | "mounted" | "error";
-  connectionId?: string;
-  location?: string;
-  writable: boolean;
-  supported: boolean;
-  platform?: string;
-};
+export async function stopMount() {
+  await api.delete(`${LOCAL_API}/mount`);
+}
 
 export async function loadMountStatus(
   signal: AbortSignal,
 ): Promise<MountStatus> {
-  const { data } = await api.get<MountStatus>("/api/local/mount", { signal });
+  const { data } = await api.get<MountStatus>(`${LOCAL_API}/mount`, { signal });
   return data;
 }
 
@@ -28,7 +24,7 @@ async function submitSettings<T>(
     | { connectionId: string; passphrase: string; writable: boolean },
 ) {
   try {
-    const { data } = await api.post<T>(`/api/direct/${action}`, connection);
+    const { data } = await api.post<T>(`${DIRECT_API}/${action}`, connection);
     return data;
   } catch (error) {
     const status = isAxiosError(error) ? error.response?.status : undefined;
@@ -64,10 +60,8 @@ async function submitSettings<T>(
   }
 }
 
-export type SavedConnection = { id: string; name: string; provider: Provider };
-
 export async function loadConnections(signal: AbortSignal) {
-  const { data } = await api.get<SavedConnection[]>("/api/direct/connections", {
+  const { data } = await api.get<SavedConnection[]>(`${DIRECT_API}/connections`, {
     signal,
   });
   return data;

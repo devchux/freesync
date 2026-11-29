@@ -1,0 +1,38 @@
+import { MAX_PREVIEW_BYTES } from "./constants";
+
+export type FileEntry = { name: string; directory: boolean; size: number };
+export type FileView = "grid" | "list";
+
+const fileNameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const fileSizeNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const previewExtensions = ["jpg", "jpeg", "png"];
+
+export function formatFileSize(bytes: number) {
+  if (bytes < 1024) return `${fileSizeNumber.format(bytes)} B`;
+  if (bytes < 1024 ** 2) return `${fileSizeNumber.format(bytes / 1024)} KB`;
+  if (bytes < 1024 ** 3) return `${fileSizeNumber.format(bytes / 1024 ** 2)} MB`;
+  return `${fileSizeNumber.format(bytes / 1024 ** 3)} GB`;
+}
+
+export function sortFileEntries(entries: readonly FileEntry[]) {
+  return [...entries].sort(
+    (a, b) => Number(b.directory) - Number(a.directory) || fileNameOrder.compare(a.name, b.name),
+  );
+}
+
+export function fileExtension(name: string) {
+  const dot = name.lastIndexOf(".");
+  return dot === -1 ? "" : name.slice(dot + 1).toLowerCase();
+}
+
+export function canPreviewFile(entry: FileEntry) {
+  return !entry.directory && entry.size > 0 && entry.size <= MAX_PREVIEW_BYTES &&
+    previewExtensions.includes(fileExtension(entry.name));
+}
+
+export function folderSearch(path: string, view: FileView) {
+  const search = new URLSearchParams();
+  if (path) search.set("folder", path);
+  if (view === "list") search.set("view", "list");
+  return { search: search.toString() };
+}

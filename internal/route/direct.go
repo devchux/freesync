@@ -3,7 +3,7 @@ package route
 import "net/http"
 
 // Direct registers storage setup and mount endpoints for the local dashboard.
-func Direct(provider, connections, save, test, mount, mountStatus, browse http.HandlerFunc) http.Handler {
+func Direct(provider, connections, save, test, mount, mountStatus, browse, previewFile http.HandlerFunc) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/direct/provider", provider)
 	mux.HandleFunc("GET /api/direct/connections", connections)
@@ -12,6 +12,7 @@ func Direct(provider, connections, save, test, mount, mountStatus, browse http.H
 	mux.HandleFunc("POST /api/direct/mount", mount)
 	mux.HandleFunc("GET /api/direct/mount", mountStatus)
 	mux.HandleFunc("POST /api/direct/browse", browse)
+	mux.HandleFunc("POST /api/direct/files/preview", previewFile)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			http.Error(w, "Dashboard unavailable. Build Freesync with make build.", http.StatusServiceUnavailable)

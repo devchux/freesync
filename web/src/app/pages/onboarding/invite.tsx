@@ -1,3 +1,4 @@
+import { ROUTES } from "@/utils/constants";
 import { useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { isAxiosError } from "axios";
@@ -56,7 +57,7 @@ export function InvitePage() {
           <div className="grid gap-4">
             <p className="text-sm text-muted-foreground">Sign in with the email address the drive owner invited.</p>
             <SignInForm onSuccess={() => void refresh()} />
-            <Link to="/signup" state={{ returnTo: pathname + hash }} className="text-sm underline underline-offset-4">Create an account</Link>
+            <Link to={ROUTES.signup} state={{ returnTo: pathname + hash }} className="text-sm underline underline-offset-4">Create an account</Link>
           </div>
         ) : (
           <div className="grid gap-4">

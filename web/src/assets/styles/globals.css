@@ -164,6 +164,14 @@
     @apply min-h-11 gap-2.5 font-medium text-foreground;
   }
 
+  .dashboard-sidebar .dashboard-settings-sublink {
+    @apply min-h-9 gap-3 font-normal text-muted-foreground;
+  }
+
+  .dashboard-sidebar .dashboard-settings-sublink[aria-current="page"] {
+    @apply text-sidebar-primary;
+  }
+
   .dashboard-skip {
     @apply sr-only focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-card focus:p-3;
   }

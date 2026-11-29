@@ -1,13 +1,12 @@
+import { QUERY_KEYS } from "@/utils/constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { loadManagedDrives } from "../api/drives";
 import type { ManagedDrivesState } from "../types";
 
-const queryKey = ["dashboard", "managed", "drives"] as const;
-
 export function useManagedDrives() {
   const client = useQueryClient();
   const query = useQuery({
-    queryKey,
+    queryKey: QUERY_KEYS.drives,
     queryFn: ({ signal }) => loadManagedDrives(signal),
   });
   const inventory: ManagedDrivesState = query.isPending
@@ -17,8 +16,8 @@ export function useManagedDrives() {
       : (query.data ?? { state: "loading" });
 
   async function markSignedOut() {
-    await client.cancelQueries({ queryKey });
-    client.setQueryData<ManagedDrivesState>(queryKey, { state: "signed-out" });
+    await client.cancelQueries({ queryKey: QUERY_KEYS.drives });
+    client.setQueryData<ManagedDrivesState>(QUERY_KEYS.drives, { state: "signed-out" });
   }
 
   return { inventory, refresh: query.refetch, markSignedOut };

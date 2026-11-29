@@ -2,7 +2,7 @@ import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import type { MountStatus, SavedConnection } from "../api/storage";
+import type { MountStatus, SavedConnection } from "../types";
 import { useMountStorage } from "../hooks/storage";
 
 export function MountConnection({

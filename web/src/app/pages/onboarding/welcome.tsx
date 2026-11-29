@@ -1,3 +1,4 @@
+import { ROUTES } from "@/utils/constants";
 import { ArrowRight, HardDrive, Server, ServerCog } from "lucide-react";
 import { Link } from "react-router-dom";
 import mark from "@/assets/mark/black.png";
@@ -21,7 +22,7 @@ export function WelcomePage({ hasConnections }: { hasConnections: boolean }) {
 
         <div className="mt-8 flex flex-col gap-3">
           <Link
-            to={hasConnections ? "/connections" : "/setup"}
+            to={hasConnections ? ROUTES.storage : ROUTES.setup}
             className={buttonVariants({
               className: "min-h-12 justify-start gap-3 rounded-xl px-4",
             })}
@@ -31,7 +32,7 @@ export function WelcomePage({ hasConnections }: { hasConnections: boolean }) {
             <ArrowRight aria-hidden="true" className="ms-auto" />
           </Link>
           <Link
-            to="/server"
+            to={ROUTES.server}
             className={buttonVariants({
               variant: "outline",
               className: "min-h-12 justify-start gap-3 rounded-xl px-4",
@@ -41,7 +42,7 @@ export function WelcomePage({ hasConnections }: { hasConnections: boolean }) {
             Join a workspace
             <ArrowRight aria-hidden="true" className="ms-auto" />
           </Link>
-          <Link to="/settings/sharing" className={buttonVariants({
+          <Link to={ROUTES.sharing} className={buttonVariants({
             variant: "outline",
             className: "min-h-12 justify-start gap-3 rounded-xl px-4",
           })}>
@@ -49,7 +50,7 @@ export function WelcomePage({ hasConnections }: { hasConnections: boolean }) {
             Set up sharing
             <ArrowRight aria-hidden="true" className="ms-auto" />
           </Link>
-          <Link to="/connections" className="mt-2 text-sm underline underline-offset-4">Continue to FreeSync</Link>
+          <Link to={ROUTES.storage} className="mt-2 text-sm underline underline-offset-4">Continue to FreeSync</Link>
         </div>
       </div>
     </main>

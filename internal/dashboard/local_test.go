@@ -7,6 +7,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"io/fs"
 	"mime/multipart"
@@ -86,6 +88,7 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	storage, host := localServices(ctx, dir)
 	mounted := make(chan bool, 1)
+	releaseUnmount := make(chan struct{}, 1)
 	storage.mountDrive = func(ctx context.Context, remote drive.MountStorage, writes *drive.WriteConfig, _ cache.Config, ready func(string)) error {
 		if _, err := remote.ReadDir(ctx, ""); err != nil {
 			return err
@@ -93,7 +96,11 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 		ready("/test-mounted-drive")
 		mounted <- writes == nil
 		<-ctx.Done()
-		return nil
+		select {
+		case <-releaseUnmount:
+		case <-host.ctx.Done():
+		}
+		return ctx.Err()
 	}
 	ui := httptest.NewServer(localRoutes(storage, host))
 	defer func() {
@@ -146,6 +153,27 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 	if !strings.Contains(string(root), `"name":"reports","directory":true`) {
 		t.Fatalf("unexpected root listing: %s", root)
 	}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewNRGBA(image.Rect(0, 0, 480, 240))); err != nil {
+		t.Fatal(err)
+	}
+	providerMu.Lock()
+	objects["/browse-bucket/preview.png"] = picture.Bytes()
+	objects["/browse-bucket/invalid.png"] = []byte("<html>invalid image</html>")
+	providerMu.Unlock()
+	previewPath := "/api/direct/files/preview"
+	request("POST", previewPath, "application/json", strings.NewReader(`{}`), 403, "https://example.com")
+	previewInput := map[string]string{"connectionId": connectionID("Browse"), "path": "preview.png"}
+	thumbnail := jsonRequest("POST", previewPath, previewInput, 200)
+	resized, err := png.DecodeConfig(bytes.NewReader(thumbnail))
+	if err != nil || resized.Width != 192 || resized.Height != 96 {
+		t.Fatalf("expected a 192×96 PNG preview, got %+v (%v)", resized, err)
+	}
+	previewInput["path"] = "invalid.png"
+	jsonRequest("POST", previewPath, previewInput, 415)
+	previewInput["path"] = "../preview.png"
+	jsonRequest("POST", previewPath, previewInput, 400)
+
 	folder := jsonRequest("POST", "/api/direct/browse", map[string]string{"connectionId": connectionID("Browse"), "folder": "reports"}, 200)
 	if !strings.Contains(string(folder), `"name":"june.txt","directory":false,"size":12`) {
 		t.Fatalf("unexpected folder listing: %s", folder)
@@ -339,6 +367,34 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 	if status := jsonRequest("GET", "/api/local/mount", nil, 200); !strings.Contains(string(status), `"state":"mounted"`) {
 		t.Fatalf("unexpected mount status %s", status)
 	}
+
+	request("DELETE", "/api/local/mount", "", nil, 403, "https://example.com")
+	if status := jsonRequest("GET", "/api/local/mount", nil, 200); !strings.Contains(string(status), `"state":"mounted"`) {
+		t.Fatalf("foreign origin changed the mount status: %s", status)
+	}
+	mountPath := "/api/local/mount"
+	jsonRequest("DELETE", mountPath, nil, 202)
+	if status := jsonRequest("GET", mountPath, nil, 200); !strings.Contains(string(status), `"state":"stopping"`) {
+		t.Fatalf("expected a stopping mount, got %s", status)
+	}
+	directMount := map[string]string{"connectionId": connectionID("Host")}
+	jsonRequest("POST", "/api/direct/mount", directMount, 409)
+	releaseUnmount <- struct{}{}
+	eventually(t, func() bool {
+		return strings.Contains(string(jsonRequest("GET", mountPath, nil, 200)), `"state":"idle"`)
+	})
+	jsonRequest("DELETE", mountPath, nil, 204)
+	jsonRequest("POST", "/api/direct/mount", directMount, 202)
+	select {
+	case <-mounted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("direct drive did not reach the mount adapter")
+	}
+	jsonRequest("DELETE", mountPath, nil, 202)
+	releaseUnmount <- struct{}{}
+	eventually(t, func() bool {
+		return strings.Contains(string(jsonRequest("GET", mountPath, nil, 200)), `"state":"idle"`)
+	})
 
 	requestBackup := func(endpoint, credential string) error {
 		t.Helper()

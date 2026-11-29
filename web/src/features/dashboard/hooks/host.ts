@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/axios";
-import { localAPI } from "../api/local";
+import { LOCAL_API, QUERY_KEYS } from "@/utils/constants";
 
 type HostStatus = {
   state: string;
@@ -12,8 +12,8 @@ type HostStatus = {
 
 export function useHostStatus() {
   return useQuery({
-    queryKey: ["local", "host"],
-    queryFn: async ({ signal }) => (await api.get<HostStatus>(`${localAPI}/host`, { signal })).data,
+    queryKey: QUERY_KEYS.hostStatus,
+    queryFn: async ({ signal }) => (await api.get<HostStatus>(`${LOCAL_API}/host`, { signal })).data,
     refetchInterval: 1500,
   });
 }

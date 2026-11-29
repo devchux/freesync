@@ -1,3 +1,5 @@
+import { DRIVES_API } from "@/utils/constants";
+import { driveURL, inviteURL } from "@/utils/urls";
 import { api } from "@/lib/axios";
 import type { ManagedDrivesState } from "../types";
 
@@ -9,7 +11,7 @@ type Drive = {
 };
 
 export async function loadManagedDrives(signal: AbortSignal): Promise<ManagedDrivesState> {
-  const { data: drives, status } = await api.get<Drive[]>("/drives", {
+  const { data: drives, status } = await api.get<Drive[]>(DRIVES_API, {
     signal,
     validateStatus: (status) => status === 200 || status === 401,
   });
@@ -24,10 +26,6 @@ export async function loadManagedDrives(signal: AbortSignal): Promise<ManagedDri
       status: pending ? "Invitation pending" : "Available",
     })),
   };
-}
-
-export function driveURL(drive: string, action: string) {
-  return `/drives/${encodeURIComponent(drive)}/${action}`;
 }
 
 export async function updateDrive(drive: string, action: "create" | "invite" | "accept" | "revoke", params?: { email: string; write?: boolean }) {
@@ -50,9 +48,7 @@ export async function loadInviteLinks(drive: string, signal: AbortSignal) {
 
 export async function createInviteLink(drive: string, email: string, write: boolean) {
   const { data } = await api.post<{ token: string }>(driveURL(drive, "invite-links"), undefined, { params: { email, write } });
-  const url = new URL(`/invite/${encodeURIComponent(drive)}`, window.location.origin);
-  url.hash = new URLSearchParams({ token: data.token }).toString();
-  return url.href;
+  return inviteURL(window.location.origin, drive, data.token);
 }
 
 export async function revokeInviteLink(drive: string, email: string) {

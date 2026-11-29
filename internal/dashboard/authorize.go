@@ -44,7 +44,7 @@ func (d *dashboardStorage) authorizeMount(w http.ResponseWriter, r *http.Request
 	}
 	pending := pendingMount{input, rand.Text() + rand.Text(), rand.Text() + rand.Text(), time.Now().Add(10 * time.Minute)}
 	d.pending = pending
-	query := url.Values{"drive": {input.Drive}, "state": {pending.state}, "challenge": {managed.MountChallenge(pending.verifier)}, "callback": {"http://" + r.Host + "/mount"}, "write": {strconv.FormatBool(input.Writable)}}
+	query := url.Values{"drive": {input.Drive}, "state": {pending.state}, "challenge": {managed.MountChallenge(pending.verifier)}, "callback": {"http://" + r.Host + "/settings/mount-drive"}, "write": {strconv.FormatBool(input.Writable)}}
 	dashboardJSON(w, http.StatusOK, struct {
 		URL string `json:"url"`
 	}{destination + "?" + query.Encode()})

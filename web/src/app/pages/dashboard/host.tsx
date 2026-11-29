@@ -6,30 +6,23 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/select";
 import { StatusMessage } from "@/components/ui/status";
 import { api } from "@/lib/axios";
-import { localAPI, localError } from "@/features/dashboard/api/local";
-import type { SavedConnection } from "@/features/dashboard/api/storage";
+import { downloadBlob } from "@/utils/browser";
+import { DEFAULT_SHARING_PORT, LOCAL_API, ROUTES } from "@/utils/constants";
+import { apiErrorMessage } from "@/utils/errors";
+import type { SavedConnection } from "@/features/dashboard/types";
 
 import { useHostStatus } from "@/features/dashboard/hooks/host";
 
-export function HostPage({ connections }: { connections: SavedConnection[] }) {
+export function HostPage({ connections, restoring = false }: { connections: SavedConnection[]; restoring?: boolean }) {
   const host = useHostStatus();
-  const [restoring, setRestoring] = useState(false);
   const [database, setDatabase] = useState("sqlite");
   const [address, setAddress] = useState("");
-  const [connection, setConnection] = useState(connections[0]?.id ?? "");
-  const [port, setPort] = useState("8484");
+  const [connectionId, setConnection] = useState("");
+  const connection = connections.find(({ id }) => id === connectionId)?.id ?? connections[0]?.id ?? "";
+  const [port, setPort] = useState(DEFAULT_SHARING_PORT);
   const [publicUrl, setPublicUrl] = useState("");
   const setupLoaded = useRef(false);
   const setup = host.data?.setup;
-  useEffect(() => {
-    if (!setup || setupLoaded.current) return;
-    setupLoaded.current = true;
-    if (connections.some(({ id }) => id === setup.connectionId)) setConnection(setup.connectionId);
-    setDatabase(setup.database.type);
-    setAddress(setup.database.address ?? "");
-    setPort(String(setup.port));
-    setPublicUrl(setup.publicUrl);
-  }, [connections, setup]);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -61,15 +54,15 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
           return;
         }
         body.append("archive", archive);
-        await api.post(`${localAPI}/host/restore`, body);
-        setRestoring(false);
+        await api.post(`${LOCAL_API}/host/restore`, body);
+        form.reset();
         setMessage("Backup restored. Enable sharing with the restored storage connection and database.");
       } else {
-        await api.post(`${localAPI}/host`, settings);
+        await api.post(`${LOCAL_API}/host`, settings);
       }
       await host.refetch();
     } catch (cause) {
-      setError(localError(cause, "Couldn’t complete the host operation. Try again."));
+      setError(apiErrorMessage(cause, "Couldn’t complete the host operation. Try again."));
     } finally {
       setPending(false);
     }
@@ -80,17 +73,12 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
     setMessage("");
     setPending(true);
     try {
-      const { data } = await api.post<string>(`${localAPI}/host/backup-token`, undefined, {
+      const { data } = await api.post<string>(`${LOCAL_API}/host/backup-token`, undefined, {
         responseType: "text",
       });
-      const url = URL.createObjectURL(new Blob([data], { type: "text/plain" }));
-      const download = document.createElement("a");
-      download.href = url;
-      download.download = "freesync-backup-token.txt";
-      download.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlob(new Blob([data], { type: "text/plain" }), "freesync-backup-token.txt");
     } catch (cause) {
-      setError(localError(cause, "Couldn’t generate the backup token. Try again."));
+      setError(apiErrorMessage(cause, "Couldn’t generate the backup token. Try again."));
     } finally {
       setPending(false);
     }
@@ -100,23 +88,36 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
     setError("");
     setMessage("");
     try {
-      await api.delete(`${localAPI}/host`);
+      await api.delete(`${LOCAL_API}/host`);
       await host.refetch();
     } catch (cause) {
-      setError(localError(cause, "Couldn’t disable sharing. Try again."));
+      setError(apiErrorMessage(cause, "Couldn’t disable sharing. Try again."));
     }
   }
+
+  useEffect(() => {
+    if (!setup || setupLoaded.current) return;
+    setupLoaded.current = true;
+    setConnection(setup.connectionId);
+    setDatabase(setup.database.type);
+    setAddress(setup.database.address ?? "");
+    setPort(String(setup.port));
+    setPublicUrl(setup.publicUrl);
+  }, [setup]);
 
   return (
     <section className="grid max-w-2xl gap-6">
       <header className="dashboard-heading">
         <div>
-          <h1>Sharing</h1>
-          <p>Enable shared drives and manage the address people use to join.</p>
+          <h1>{restoring ? "Restore backup" : "Sharing"}</h1>
+          <p>{restoring ? "Restore shared drives from a FreeSync backup archive." : "Enable shared drives and manage the address people use to join."}</p>
         </div>
       </header>
       {host.isError && <StatusMessage error title="Couldn’t check sharing status">FreeSync will retry automatically.</StatusMessage>}
-      {state === "running" && (
+      {restoring && state === "running" && (
+        <p className="text-sm">Disable sharing on the <Link className="underline" to={ROUTES.sharing}>Sharing page</Link> before restoring a backup.</p>
+      )}
+      {!restoring && state === "running" && (
         <>
           <section className="grid gap-3 rounded-xl border p-4 sm:p-5">
             <h2 className="text-lg font-semibold">Sharing is enabled</h2>
@@ -136,7 +137,7 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
             <h2 className="text-lg font-semibold">Backups</h2>
             <p className="text-sm text-muted-foreground">A backup includes every shared drive. For CLI backups, generate a token. Generating a token replaces the previous one.</p>
             <div className="flex flex-wrap gap-3">
-              <form action={`${localAPI}/host/backup`} method="post">
+              <form action={`${LOCAL_API}/host/backup`} method="post">
                 <Button type="submit" variant="outline">Download backup</Button>
               </form>
               <Button type="button" variant="outline" disabled={pending} onClick={() => void downloadBackupToken()}>
@@ -152,7 +153,7 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
       )}
       {state === "error" && <FieldError>{host.data?.error || "Sharing stopped unexpectedly. Check the settings and enable it again."}</FieldError>}
       {idle && connections.length === 0 && (
-        <p className="text-sm">First, <Link className="underline" to="/setup?next=sharing">connect storage</Link> for shared drives.</p>
+        <p className="text-sm">First, <Link className="underline" to={`${ROUTES.setup}?next=${restoring ? "restore" : "sharing"}`}>connect storage</Link> for shared drives.</p>
       )}
       {idle && connections.length > 0 && (
         <form className="grid gap-4" onSubmit={submit}>
@@ -163,7 +164,7 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
               <NativeSelect id="host-storage" value={connection} required onChange={(event) => setConnection(event.target.value)}>
                 {connections.map((item) => <NativeSelectOption key={item.id} value={item.id}>{item.name}</NativeSelectOption>)}
               </NativeSelect>
-              <Link className="self-start text-sm underline underline-offset-4" to="/connections">Manage storage connections</Link>
+              <Link className="self-start text-sm underline underline-offset-4" to={ROUTES.storage}>Manage storage connections</Link>
             </Field>
             {selected?.provider === "sftp" && <Field>
               <FieldLabel htmlFor="host-secret">SSH key passphrase (if required)</FieldLabel>
@@ -209,19 +210,12 @@ export function HostPage({ connections }: { connections: SavedConnection[] }) {
                 )}
               </div>
             </details>
-            <div className="flex flex-wrap gap-3">
-              <Button type="submit">{restoring ? "Restore backup" : "Enable sharing"}</Button>
-              <Button type="button" variant="ghost" onClick={() => {
-                setRestoring(!restoring);
-                setError("");
-                setMessage("");
-              }}>{restoring ? "Cancel restore" : "Restore a backup"}</Button>
-            </div>
+            <Button className="justify-self-start" type="submit">{restoring ? "Restore backup" : "Enable sharing"}</Button>
           </fieldset>
         </form>
       )}
       {pending && <p role="status" className="mt-4 text-sm">Working…</p>}
-      {message && <p role="status" className="mt-4 text-sm">{message}</p>}
+      {message && <p role="status" className="mt-4 text-sm">{message} <Link className="underline" to={ROUTES.sharing}>Open Sharing</Link></p>}
       {error && <FieldError className="mt-4">{error}</FieldError>}
     </section>
   );

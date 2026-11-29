@@ -25,5 +25,9 @@ export function App() {
     );
   }
 
-  return mode === "direct" ? <DirectDashboardRoutes /> : <ManagedDashboardRoutes />;
+  return mode === "direct" ? (
+    <DirectDashboardRoutes />
+  ) : (
+    <ManagedDashboardRoutes />
+  );
 }

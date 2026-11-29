@@ -163,7 +163,7 @@ func managedServer(action string, flags *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err = config.LoadStorageSigner(cfg)
+	cfg, err = config.LoadStorageCredentials(cfg)
 	if err != nil {
 		return err
 	}

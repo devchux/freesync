@@ -20,6 +20,11 @@ import { useSaveConnection } from "../hooks/storage";
 
 type FieldName =
   | "bucket"
+  | "endpoint"
+  | "region"
+  | "accessKeyId"
+  | "secretAccessKey"
+  | "sessionToken"
   | "url"
   | "container"
   | "address"
@@ -47,9 +52,16 @@ export const providers: Record<
   { label: string; hint: string; fields: ProviderField[] }
 > = {
   s3: {
-    label: "Amazon S3",
-    hint: "Uses the AWS credentials and region available to FreeSync on this computer.",
-    fields: [{ name: "bucket", label: "Bucket name" }],
+    label: "S3-compatible storage",
+    hint: "Use the access keys issued by your storage provider. FreeSync saves them in your system credential store.",
+    fields: [
+      { name: "bucket", label: "Bucket name" },
+      { name: "endpoint", label: "Endpoint URL", type: "url", optional: true },
+      { name: "region", label: "Signing region", placeholder: "auto for Cloudflare R2" },
+      { name: "accessKeyId", label: "Access key ID" },
+      { name: "secretAccessKey", label: "Secret access key", type: "password" },
+      { name: "sessionToken", label: "Session token", type: "password", optional: true },
+    ],
   },
   "azure-blob": {
     label: "Azure Blob Storage",
@@ -100,17 +112,20 @@ function validateField(field: ProviderField, value?: string) {
     try {
       const url = new URL(text);
       if (
-        url.protocol === "https:" &&
+        (url.protocol === "https:" ||
+          (field.name === "endpoint" && url.protocol === "http:")) &&
         url.hostname &&
         !url.username &&
         !url.password &&
-        !url.search &&
-        !url.hash
+        !text.includes("?") &&
+        !text.includes("#")
       )
         return true;
     } catch {
       // Invalid URLs use the same guidance as unsupported URLs.
     }
+    if (field.name === "endpoint")
+      return "Enter an HTTP or HTTPS endpoint URL without credentials, a query, or a fragment.";
     return "Enter an HTTPS storage account URL without credentials, a query, or a fragment.";
   }
   return true;
@@ -120,7 +135,17 @@ function readSettings(provider: Provider, data: SetupValues) {
   const get = (name: FieldName) => data[name]?.trim() ?? "";
   switch (provider) {
     case "s3":
-      return { provider, s3: { bucket: get("bucket") } };
+      return {
+        provider,
+        s3: {
+          bucket: get("bucket"),
+          endpoint: get("endpoint"),
+          region: get("region"),
+          accessKeyId: get("accessKeyId"),
+          secretAccessKey: get("secretAccessKey"),
+          sessionToken: get("sessionToken"),
+        },
+      };
     case "azure-blob":
       return {
         provider,

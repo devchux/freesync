@@ -32,7 +32,7 @@ func configureProvider(setup bool) error {
 	if err != nil {
 		return err
 	}
-	if cfg, err = config.LoadStorageSigner(cfg); err != nil {
+	if cfg, err = config.LoadStorageCredentials(cfg); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -50,7 +50,9 @@ func configureProvider(setup bool) error {
 	if !setup {
 		return json.NewEncoder(os.Stdout).Encode(objects)
 	}
-	if err := config.WriteSettings(path, cfg); err != nil {
+	if err := cfg.SaveWithStorageCredentials(func(saved config.StorageSettings) error {
+		return config.WriteSettings(path, saved)
+	}); err != nil {
 		return fmt.Errorf("save storage settings: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "Connected to %s. Found %d objects. Run freesync drive list to view them.\n", cfg.Provider, len(objects))
@@ -67,10 +69,36 @@ func promptStorage() (config.StorageSettings, error) {
 		}
 		return strings.TrimSpace(reader.Text())
 	}
+	askSecret := func(label string) (string, error) {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			value := ask(label)
+			return value, reader.Err()
+		}
+		fmt.Fprint(os.Stderr, label)
+		value, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		defer clear(value)
+		return strings.TrimSpace(string(value)), err
+	}
 	cfg.Provider = strings.ToLower(ask("Storage provider (s3, azure-blob, sftp, cloudinary): "))
 	switch cfg.Provider {
 	case service.StorageS3:
-		cfg.S3.Bucket = ask("S3 bucket name (uses your AWS credentials): ")
+		cfg.S3.Bucket = ask("S3 bucket name: ")
+		cfg.S3.Endpoint = ask("S3 endpoint URL [optional, uses SDK default]: ")
+		cfg.S3.Region = ask("S3 signing region (use auto for Cloudflare R2): ")
+		cfg.S3.AccessKeyID = ask("S3 access key ID: ")
+		var err error
+		cfg.S3.SecretAccessKey, err = askSecret("S3 secret access key: ")
+		if err != nil {
+			return cfg, err
+		}
+		if cfg.S3.Region == "" || cfg.S3.AccessKeyID == "" || cfg.S3.SecretAccessKey == "" {
+			return cfg, errors.New("S3 signing region, access key ID, and secret access key are required")
+		}
+		cfg.S3.SessionToken, err = askSecret("S3 session token [optional]: ")
+		if err != nil {
+			return cfg, err
+		}
 	case service.StorageAzureBlob:
 		cfg.AzureBlob.ServiceURL = ask("Azure storage account URL (uses your Azure credentials): ")
 		cfg.AzureBlob.Container = ask("Azure container name: ")
@@ -103,17 +131,10 @@ func promptStorage() (config.StorageSettings, error) {
 		if err := reader.Err(); err != nil {
 			return cfg, err
 		}
-		if term.IsTerminal(int(os.Stdin.Fd())) {
-			fmt.Fprint(os.Stderr, "Cloudinary API secret: ")
-			secret, err := term.ReadPassword(int(os.Stdin.Fd()))
-			fmt.Fprintln(os.Stderr)
-			if err != nil {
-				return cfg, err
-			}
-			cloud.APISecret = strings.TrimSpace(string(secret))
-			clear(secret)
-		} else {
-			cloud.APISecret = ask("Cloudinary API secret: ")
+		var err error
+		cloud.APISecret, err = askSecret("Cloudinary API secret: ")
+		if err != nil {
+			return cfg, err
 		}
 		cfg.Cloudinary = cloud
 	default:

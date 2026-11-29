@@ -104,6 +104,10 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 			return
 		}
 	}
+	if input.Settings.S3.CredentialRef != "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 	if input.ConnectionID != "" {
 		if !mount {
 			w.WriteHeader(http.StatusBadRequest)
@@ -155,7 +159,9 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 	if save {
-		err := saveDashboardConnection(d.dir, savedDashboardConnection{input.Name, cfg})
+		err := cfg.SaveWithStorageCredentials(func(saved config.StorageSettings) error {
+			return saveDashboardConnection(d.dir, savedDashboardConnection{input.Name, saved})
+		})
 		if errors.Is(err, os.ErrExist) {
 			w.WriteHeader(http.StatusConflict)
 		} else if err != nil {
@@ -192,7 +198,9 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 	if input.ConnectionID == "" {
-		if err := config.WriteSettings(filepath.Join(configDir, "storage.json"), cfg); err != nil {
+		if err := cfg.SaveWithStorageCredentials(func(saved config.StorageSettings) error {
+			return config.WriteSettings(filepath.Join(configDir, "storage.json"), saved)
+		}); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -238,6 +246,9 @@ func (d *dashboardStorage) finishMount(state string) {
 }
 
 func prepareDashboardStorage(cfg config.StorageSettings, passphrase []byte) (config.StorageSettings, error) {
+	if err := cfg.LoadS3Credentials(); err != nil {
+		return cfg, err
+	}
 	if cfg.Provider != service.StorageSFTP {
 		return cfg, nil
 	}

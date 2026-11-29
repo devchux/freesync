@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -19,19 +20,46 @@ type S3 struct {
 	bucket string
 }
 
-// NewS3 uses the AWS SDK's default credential and region configuration.
-func NewS3(ctx context.Context, bucket string) (*S3, error) {
+// NewS3 uses the AWS SDK credential chain and accepts a per-connection endpoint and region.
+func NewS3(ctx context.Context, bucket, endpoint, region string, keys aws.Credentials) (*S3, error) {
 	if strings.TrimSpace(bucket) == "" {
 		return nil, errors.New("S3 bucket is required")
 	}
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load AWS configuration: %w", err)
+	endpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	if endpoint != "" {
+		u, err := url.Parse(endpoint)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+			u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(endpoint, "#") {
+			return nil, errors.New("S3 endpoint must be an HTTP or HTTPS URL without credentials, a query, or a fragment")
+		}
+	}
+	cfg := aws.Config{Region: strings.TrimSpace(region)}
+	if keys.HasKeys() {
+		cfg.Credentials = aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return keys, nil
+		})
+	} else {
+		if keys.AccessKeyID != "" || keys.SecretAccessKey != "" || keys.SessionToken != "" {
+			return nil, errors.New("both an S3 access key ID and secret access key are required")
+		}
+		var err error
+		cfg, err = config.LoadDefaultConfig(ctx, config.WithRegion(cfg.Region))
+		if err != nil {
+			return nil, fmt.Errorf("load AWS configuration: %w", err)
+		}
 	}
 	if cfg.Region == "" {
-		return nil, errors.New("AWS region is required")
+		return nil, errors.New("S3 region is required")
 	}
-	return &S3{client: s3.NewFromConfig(cfg), bucket: bucket}, nil
+	client := s3.NewFromConfig(cfg, func(options *s3.Options) {
+		if endpoint != "" {
+			options.BaseEndpoint = aws.String(endpoint)
+			options.UsePathStyle = true
+			options.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+			options.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+		}
+	})
+	return &S3{client: client, bucket: bucket}, nil
 }
 
 // Put uploads an object using a seekable body so the SDK can retry the request.

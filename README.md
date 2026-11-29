@@ -89,7 +89,7 @@ Run `make setup` or `./freesync drive setup` and choose a provider. Use an exist
 
 | Enter at the prompt | What you need |
 | --- | --- |
-| `s3` | Bucket name. Set up AWS credentials and a region through the [AWS SDK's standard configuration](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/configure-gosdk.html). |
+| `s3` | Bucket name, signing region, access key ID, secret access key, optional session token, and optional endpoint URL. FreeSync saves the credentials in the system credential store. Leave the endpoint blank for Amazon S3. For Cloudflare R2, use the S3 API endpoint shown in Cloudflare and signing region `auto`. Explicit endpoints use path-style addressing. Writable mounts require conditional writes and multipart uploads. |
 | `azure-blob` | HTTPS storage account URL and container name. Sign in using an identity available to the [Azure default credential chain](https://learn.microsoft.com/en-us/azure/storage/blobs/storage-blob-go-get-started). |
 | `sftp` | Server address including its port, SSH username, absolute remote directory, and a local private-key path. FreeSync defaults to `~/.ssh/known_hosts` for host verification. |
 | `cloudinary` | Cloud name, API key, and API secret. The terminal hides the secret during entry. FreeSync saves it in the local, unencrypted `storage.json` settings file, which it creates with owner-only permissions on Unix. |

@@ -20,6 +20,9 @@ type StorageSettings struct {
 
 func StorageQueuePath(configDir string, cfg service.StorageConfig) string {
 	identity := cfg.Provider + "\x00" + cfg.S3.Bucket
+	if cfg.Provider == service.StorageS3 && strings.TrimSpace(cfg.S3.Endpoint) != "" {
+		identity += "\x00" + strings.TrimRight(strings.TrimSpace(cfg.S3.Endpoint), "/")
+	}
 	if cfg.Provider == service.StorageAzureBlob {
 		identity = cfg.Provider + "\x00" + strings.TrimSuffix(cfg.AzureBlob.ServiceURL, "/") + "\x00" + cfg.AzureBlob.Container
 	}
@@ -56,7 +59,10 @@ func LoadStorageSettings(path string) (StorageSettings, error) {
 	return cfg, err
 }
 
-func LoadStorageSigner(cfg StorageSettings) (StorageSettings, error) {
+func LoadStorageCredentials(cfg StorageSettings) (StorageSettings, error) {
+	if err := cfg.LoadS3Credentials(); err != nil {
+		return cfg, err
+	}
 	return LoadStorageSignerWithPassphrase(cfg, nil, true)
 }
 

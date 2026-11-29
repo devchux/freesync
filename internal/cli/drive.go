@@ -146,7 +146,7 @@ func runDriveMount(args []string) error {
 		if err != nil {
 			return err
 		}
-		provider, err = config.LoadStorageSigner(provider)
+		provider, err = config.LoadStorageCredentials(provider)
 		if err != nil {
 			return err
 		}

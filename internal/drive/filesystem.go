@@ -64,9 +64,6 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 		options += ",FileInfoTimeout=0,DirInfoTimeout=0"
 	} else {
 		options += ",attr_timeout=0,entry_timeout=0,negative_timeout=0"
-		if runtime.GOOS != "linux" {
-			options += ",direct_io"
-		}
 	}
 	mode := "read-only"
 	if writes != nil {

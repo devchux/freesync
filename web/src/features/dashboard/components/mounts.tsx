@@ -210,20 +210,6 @@ export function ConnectionMounts({
                           <PopoverTitle className="sr-only">
                             Actions for {connection.name}
                           </PopoverTitle>
-                          {status.data?.supported && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              className="justify-start"
-                              aria-haspopup="dialog"
-                              disabled={transitioning || (!mounted && busy) || status.isError}
-                              onClick={() => mounted ? selectUnmount(connection) : selectAction(connection)}
-                            >
-                              {transitioning
-                                ? status.data?.state === "starting" ? "Mounting…" : "Unmounting…"
-                                : mounted ? "Unmount" : "Mount"}
-                            </Button>
-                          )}
                           <Link
                             to={storageFilesURL(connection.id)}
                             className={buttonVariants({ variant: "ghost", className: "justify-start" })}
@@ -248,6 +234,21 @@ export function ConnectionMounts({
                               {label}
                             </Button>
                           ))}
+                          <Separator />
+                          {status.data?.supported && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              className="justify-start"
+                              aria-haspopup="dialog"
+                              disabled={transitioning || (!mounted && busy) || status.isError}
+                              onClick={() => mounted ? selectUnmount(connection) : selectAction(connection)}
+                            >
+                              {transitioning
+                                ? status.data?.state === "starting" ? "Mounting…" : "Unmounting…"
+                                : mounted ? "Unmount" : "Mount"}
+                            </Button>
+                          )}
                         </PopoverContent>
                       )}
                     </Popover>

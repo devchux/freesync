@@ -25,6 +25,7 @@ type openFile struct {
 
 type workingEdit struct {
 	dirty    bool
+	writeErr error
 	snapshot string
 	append   bool
 }
@@ -171,6 +172,9 @@ func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) i
 	if file == nil || file.edit == nil {
 		return -fuse.EBADF
 	}
+	if file.edit.writeErr != nil {
+		return fileStatus(file.edit.writeErr)
+	}
 	if file.edit.append {
 		info, err := file.local.Stat()
 		if err != nil {
@@ -179,11 +183,14 @@ func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) i
 		offset = info.Size()
 	}
 	n, err := file.local.WriteAt(data, offset)
+	if err != nil {
+		file.edit.writeErr = err
+		return fileStatus(err)
+	}
 	if n != 0 {
 		file.edit.dirty = true
-		return n
 	}
-	return fileStatus(err)
+	return n
 }
 
 func (f *filesystem) Flush(_ string, handle uint64) int {
@@ -197,7 +204,13 @@ func (f *filesystem) Fsync(name string, _ bool, handle uint64) int {
 }
 
 func (f *filesystem) flush(file *openFile) error {
-	if file == nil || file.edit == nil || !file.edit.dirty {
+	if file == nil || file.edit == nil {
+		return nil
+	}
+	if file.edit.writeErr != nil {
+		return file.edit.writeErr
+	}
+	if !file.edit.dirty {
 		return nil
 	}
 	id, err := f.queue.save(file.info.Key, file.info.Revision, file.edit.snapshot, file.local)
@@ -263,9 +276,14 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 	if file.edit == nil {
 		return -fuse.EBADF
 	}
+	if file.edit.writeErr != nil {
+		return fileStatus(file.edit.writeErr)
+	}
 	err := file.local.Truncate(size)
 	if err == nil {
 		file.edit.dirty = true
+	} else {
+		file.edit.writeErr = err
 	}
 	if temporary {
 		result := f.release(handle)

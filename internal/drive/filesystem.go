@@ -169,6 +169,24 @@ func (f *filesystem) Init() {
 	}()
 }
 
+func (f *filesystem) Statfs(_ string, stats *fuse.Statfs_t) int {
+	if f.queue == nil {
+		return -fuse.ENOSYS
+	}
+	total, available, err := spoolSpace(f.queue.dir)
+	if err != nil {
+		return fileStatus(err)
+	}
+	const blockSize = 4096
+	stats.Bsize = blockSize
+	stats.Frsize = blockSize
+	stats.Blocks = total / blockSize
+	// A save keeps the draft and upload snapshot on disk at the same time.
+	stats.Bavail = available / 2 / blockSize
+	stats.Bfree = stats.Bavail
+	return 0
+}
+
 func fileStatus(err error) int {
 	var mountErr fuse.Error
 	switch {
@@ -178,6 +196,8 @@ func fileStatus(err error) int {
 		return -fuse.EEXIST
 	case err == nil:
 		return 0
+	case diskFull(err):
+		return -fuse.ENOSPC
 	case errors.Is(err, errWritePending):
 		return -fuse.EBUSY
 	case errors.Is(err, fs.ErrPermission):

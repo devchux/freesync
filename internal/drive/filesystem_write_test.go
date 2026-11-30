@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"strings"
 	"testing"
 
@@ -109,5 +110,59 @@ func TestFilesystemSaveRenameDelete(t *testing.T) {
 	queue.drain(ctx)
 	if _, ok := remote.files["report"]; ok {
 		t.Fatal("remote report was not deleted")
+	}
+}
+
+func TestFilesystemFailedWriteDoesNotQueueDraft(t *testing.T) {
+	remote := &testRemote{files: make(map[string]testObject)}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{store: remote, queue: queue, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+	code, handle := mount.Create("/file", fuse.O_WRONLY|fuse.O_EXCL, 0o600)
+	if code != 0 {
+		t.Fatalf("create returned %d", code)
+	}
+	if got := mount.Write("/file", []byte("prefix"), 0, handle); got != 6 {
+		t.Fatalf("first write returned %d", got)
+	}
+
+	// Make the next write fail while leaving the draft on disk.
+	draft := mount.handle(handle)
+	if err := draft.local.Close(); err != nil {
+		t.Fatal(err)
+	}
+	draft.local, err = os.Open(draft.local.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mount.Write("/file", []byte("suffix"), 6, handle); got >= 0 {
+		t.Fatalf("second write returned %d", got)
+	}
+	if got := mount.Release("/file", handle); got >= 0 {
+		t.Fatalf("release returned %d", got)
+	}
+	queue.drain(context.Background())
+	if remote.commits != 0 {
+		t.Fatal("incomplete draft was uploaded")
+	}
+}
+
+func TestFilesystemStatfsReportsSpoolCapacity(t *testing.T) {
+	dir := t.TempDir()
+	mount := &filesystem{queue: &writeQueue{dir: dir}}
+	var stats fuse.Statfs_t
+	if got := mount.Statfs("/", &stats); got != 0 {
+		t.Fatalf("statfs returned %d", got)
+	}
+	total, _, err := spoolSpace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Frsize == 0 || stats.Blocks == 0 || stats.Blocks != total/stats.Frsize ||
+		stats.Bavail > stats.Blocks/2 || stats.Bavail != stats.Bfree {
+		t.Fatalf("unexpected spool capacity: %+v, total bytes %d", stats, total)
 	}
 }

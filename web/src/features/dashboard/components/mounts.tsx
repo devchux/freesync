@@ -1,8 +1,18 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Ellipsis } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { Copy, Ellipsis } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { flushSync } from "react-dom";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Popover,
@@ -10,7 +20,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { StatusMessage } from "@/components/ui/status";
+import { toast } from "@/components/ui/toast";
 import {
   Table,
   TableBody,
@@ -22,12 +32,11 @@ import {
 } from "@/components/ui/table";
 import { Separator } from "@/components/ui/separator";
 import { QUERY_KEYS, STORAGE_PROVIDERS } from "@/utils/constants";
-import { mountIsActive, mountLabel } from "@/utils/storage";
+import { mountIsActive } from "@/utils/storage";
 import { storageFilesURL } from "@/utils/urls";
 import type { SavedConnection } from "../types";
-import { useMountStatus } from "../hooks/storage";
+import { useMountStatus, useStopMount } from "../hooks/storage";
 import { StorageItemsDialog, storageActions, type StorageAction } from "./add-storage-items";
-import { MountActivity } from "./mount-activity";
 import { MountConnection } from "./mount";
 
 export function ConnectionMounts({
@@ -43,8 +52,27 @@ export function ConnectionMounts({
   const [openPopover, setOpenPopover] = useState<string | null>(null);
   const titleId = useId();
   const [action, setAction] = useState<SavedConnection | null>(null);
+  const [unmountConnection, setUnmountConnection] = useState<SavedConnection | null>(null);
   const status = useMountStatus();
+  const stop = useStopMount();
   const busy = mountIsActive(status.data);
+  const mountFailed = status.data?.state === "error";
+  const mountFailureShown = useRef(false);
+
+  useEffect(() => {
+    if (!mountFailed) {
+      mountFailureShown.current = false;
+      return;
+    }
+    if (mountFailureShown.current) return;
+    mountFailureShown.current = true;
+    toast.add({
+      type: "error",
+      title: "Couldn’t mount the connection",
+      description: "Check the FreeSync terminal for details, then try again.",
+      priority: "high",
+    });
+  }, [mountFailed]);
 
   function openAction(next: SavedConnection) {
     activeAction.current = next;
@@ -58,10 +86,41 @@ export function ConnectionMounts({
     openAction(next);
   }
 
+  function selectUnmount(next: SavedConnection) {
+    flushSync(() => setOpenPopover(null));
+    trigger.current?.focus();
+    setUnmountConnection(next);
+  }
+
+  async function unmount() {
+    try {
+      await stop.mutateAsync();
+      setUnmountConnection(null);
+    } catch {
+      toast.add({
+        type: "error",
+        title: "Couldn’t unmount the connection",
+        description: "Close files using the drive, then try again.",
+        priority: "high",
+      });
+    }
+  }
+
+  async function copyPath(path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+      toast.add({ type: "success", title: "Path copied" });
+    } catch {
+      toast.add({
+        type: "error",
+        title: "Couldn’t copy the path",
+        description: "Select and copy it manually.",
+      });
+    }
+  }
+
   return (
     <>
-      <MountActivity status={status.data} />
-
       <div className="min-w-0 rounded-lg border">
         <Table>
           <TableCaption className="sr-only">Storage connections</TableCaption>
@@ -74,13 +133,19 @@ export function ConnectionMounts({
                 Provider
               </TableHead>
               <TableHead scope="col" className="px-3 sm:px-4">
+                Path
+              </TableHead>
+              <TableHead scope="col" className="px-3 sm:px-4">
                 Actions
               </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {connections.map((connection) => {
-              const label = mountLabel(connection, status.data);
+              const mounted = status.data?.state === "mounted" &&
+                status.data.connectionId === connection.id;
+              const transitioning = status.data?.connectionId === connection.id &&
+                (status.data.state === "starting" || status.data.state === "stopping");
               return (
                 <TableRow key={connection.id}>
                   <TableHead
@@ -92,6 +157,26 @@ export function ConnectionMounts({
                   <TableCell className="whitespace-normal px-3 text-muted-foreground sm:px-4">
                     {STORAGE_PROVIDERS[connection.provider]?.label ??
                       connection.provider}
+                  </TableCell>
+                  <TableCell className="px-3 sm:px-4">
+                    {mounted && status.data?.location ? (
+                      <div className="flex min-w-0 items-center gap-1">
+                        <code className="min-w-0 truncate text-xs" title={status.data.location}>
+                          {status.data.location}
+                        </code>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Copy mounted path for ${connection.name}`}
+                          onClick={() => void copyPath(status.data!.location!)}
+                        >
+                          <Copy aria-hidden="true" />
+                        </Button>
+                      </div>
+                    ) : (
+                      <span className="text-muted-foreground">Not mounted</span>
+                    )}
                   </TableCell>
                   <TableCell className="px-3 sm:px-4">
                     <Popover
@@ -131,12 +216,12 @@ export function ConnectionMounts({
                               variant="ghost"
                               className="justify-start"
                               aria-haspopup="dialog"
-                              disabled={busy || status.isError}
-                              onClick={() =>
-                                selectAction(connection)
-                              }
+                              disabled={transitioning || (!mounted && busy) || status.isError}
+                              onClick={() => mounted ? selectUnmount(connection) : selectAction(connection)}
                             >
-                              {label}
+                              {transitioning
+                                ? status.data?.state === "starting" ? "Mounting…" : "Unmounting…"
+                                : mounted ? "Unmount" : "Mount"}
                             </Button>
                           )}
                           <Link
@@ -182,6 +267,32 @@ export function ConnectionMounts({
           onAdded={() => queryClient.invalidateQueries({ queryKey: [...QUERY_KEYS.browse, storageAction.connection.id] })}
         />
       )}
+
+      <AlertDialog
+        open={Boolean(unmountConnection)}
+        onOpenChange={(open) => {
+          if (!open && !stop.isPending) setUnmountConnection(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Unmount {unmountConnection?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Close files that are open from this connection before unmounting it.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={stop.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={stop.isPending}
+              onClick={() => void unmount()}
+            >
+              {stop.isPending ? "Unmounting…" : "Unmount"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <dialog
         ref={dialog}

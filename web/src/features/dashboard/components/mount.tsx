@@ -1,7 +1,8 @@
-import { useId, useState, type FormEvent } from "react";
+import { useId, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { toast } from "@/components/ui/toast";
 import type { MountStatus, SavedConnection } from "../types";
 import { useMountStorage } from "../hooks/storage";
 
@@ -18,12 +19,10 @@ export function MountConnection({
 }) {
   const id = useId();
   const mount = useMountStorage();
-  const [error, setError] = useState("");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
-    setError("");
     try {
       await mount.mutateAsync({
         connectionId: connection.id,
@@ -32,7 +31,12 @@ export function MountConnection({
       });
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Try again.");
+      toast.add({
+        type: "error",
+        title: "Couldn’t mount the connection",
+        description: cause instanceof Error ? cause.message : "Try again.",
+        priority: "high",
+      });
     } finally {
       mount.reset();
     }
@@ -57,11 +61,6 @@ export function MountConnection({
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" name="writable" /> Enable write access
           </label>
-        )}
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
         )}
         <div className="flex flex-wrap gap-2">
           <Button type="submit">

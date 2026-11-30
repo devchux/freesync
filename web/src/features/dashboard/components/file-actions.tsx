@@ -1,6 +1,16 @@
 import { Download, Ellipsis, Eye, Trash2 } from "lucide-react";
 import { flushSync } from "react-dom";
 import { useEffect, useId, useRef, useState } from "react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
@@ -64,10 +74,11 @@ export function FileActionDialog({ action, connectionId, passphrase, onClose, on
   const { entry, kind, path } = action;
 
   useEffect(() => {
+    if (kind === "delete") return;
     const element = dialog.current;
     element?.showModal();
     return () => element?.close();
-  }, []);
+  }, [kind]);
 
   useEffect(() => {
     if (kind === "delete") return;
@@ -90,7 +101,7 @@ export function FileActionDialog({ action, connectionId, passphrase, onClose, on
       await api.delete(`${DIRECT_API}/files`, {
         data: { connectionId, passphrase: passphrase ?? "", path, directory: entry.directory },
       });
-      dialog.current?.close();
+      onClose();
     } catch (cause) {
       setError(apiErrorMessage(cause, "Couldn’t delete the item."));
     } finally {
@@ -100,27 +111,57 @@ export function FileActionDialog({ action, connectionId, passphrase, onClose, on
   }
 
   const media = mediaPreviewType(entry);
+  if (kind === "delete") {
+    return (
+      <AlertDialog
+        open
+        onOpenChange={(open) => {
+          if (!open && !pending) onClose();
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="wrap-anywhere">
+              Delete {entry.name}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {entry.directory
+                ? "This permanently deletes the folder and everything inside it."
+                : "This permanently deletes the file."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {pending && <p role="status" className="text-sm">Deleting…</p>}
+          {error && <FieldError>{error}</FieldError>}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={pending}
+              onClick={() => void remove()}
+            >
+              {pending ? "Deleting…" : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    );
+  }
+
   return (
     <dialog
       ref={dialog}
       aria-labelledby={titleId}
-      onCancel={(event) => { if (kind === "delete" && pending) event.preventDefault(); }}
       onClose={() => { if (!dialog.current?.open) onClose(); }}
       className={`fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-auto rounded-xl border bg-card p-5 text-card-foreground shadow-lg backdrop:bg-black/40 ${kind === "preview" ? "max-w-4xl" : "max-w-md"}`}
     >
       <div className="grid gap-4">
         <h2 id={titleId} className="wrap-anywhere text-lg font-semibold">
-          {kind === "delete" ? "Delete" : kind === "preview" ? "Preview" : "Download"} {entry.name}
+          {kind === "preview" ? "Preview" : "Download"} {entry.name}
         </h2>
-        {!entry.directory && kind !== "delete" && (
+        {!entry.directory && (
           <p className="text-sm text-muted-foreground tabular-nums">{formatFileSize(entry.size)}</p>
         )}
-        {kind === "delete" && (
-          <p className="text-sm text-muted-foreground">
-            {entry.directory ? "This permanently deletes the folder and everything inside it." : "This permanently deletes the file."}
-          </p>
-        )}
-        {pending && <p role="status" className="text-sm">{kind === "delete" ? "Deleting…" : "Opening…"}</p>}
+        {pending && <p role="status" className="text-sm">Opening…</p>}
         {error && <FieldError>{error}</FieldError>}
         {kind === "preview" && url && !error && (
           media === "video" ? (
@@ -130,10 +171,9 @@ export function FileActionDialog({ action, connectionId, passphrase, onClose, on
           )
         )}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="outline" disabled={kind === "delete" && pending} onClick={() => dialog.current?.close()}>
-            {kind === "delete" ? "Cancel" : "Close"}
+          <Button variant="outline" onClick={() => dialog.current?.close()}>
+            Close
           </Button>
-          {kind === "delete" && <Button variant="destructive" disabled={pending} onClick={() => void remove()}>Delete</Button>}
           {kind === "download" && url && (
             <Button render={<a href={url} download onClick={() => dialog.current?.close()} />} nativeButton={false}>
               {entry.directory ? "Download ZIP" : "Download file"}

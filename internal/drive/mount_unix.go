@@ -3,6 +3,7 @@
 package drive
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,14 +16,21 @@ import (
 )
 
 func Mount(store MountStorage, writes *WriteConfig, cacheConfig cache.Config) error {
+	return MountWithContext(context.Background(), store, writes, cacheConfig, nil)
+}
+
+const MountSupported = true
+
+// MountWithContext reports the mount location when the filesystem initializes.
+func MountWithContext(ctx context.Context, store MountStorage, writes *WriteConfig, cacheConfig cache.Config, ready func(string)) error {
 	location, err := mountDirectory()
 	if err != nil {
 		return err
 	}
 	if runtime.GOOS == "darwin" {
-		return mount(store, location, "volname=FreeSync", "macFUSE", writes, cacheConfig)
+		return mount(ctx, store, location, "volname=FreeSync", "macFUSE", writes, cacheConfig, ready)
 	}
-	return mount(store, location, "fsname=FreeSync", "FUSE 3", writes, cacheConfig)
+	return mount(ctx, store, location, "fsname=FreeSync", "FUSE 3", writes, cacheConfig, ready)
 }
 
 func mountDirectory() (string, error) {

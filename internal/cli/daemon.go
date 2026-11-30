@@ -1,9 +1,10 @@
-package main
+package cli
 
 import (
 	"errors"
 	"flag"
 
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/database"
 )
 
@@ -27,7 +28,7 @@ func runDaemon(args []string) error {
 	if err != nil {
 		return err
 	}
-	return start(settings{
+	return start(config.Settings{
 		Folder:   *folder,
 		Database: database.Config{Type: backend, Address: *dbAddress},
 	}, *port, *interval, nil)

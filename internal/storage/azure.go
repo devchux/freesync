@@ -68,6 +68,9 @@ func (a *AzureBlob) PutIfUnchanged(ctx context.Context, key, revision, commitID 
 		(revision != "" && bloberror.HasCode(err, bloberror.BlobNotFound)) {
 		return errors.Join(ErrFileChanged, err)
 	}
+	if bloberror.HasCode(err, bloberror.BlockCountExceedsLimit, bloberror.RequestBodyTooLarge) {
+		return errors.Join(ErrUploadTooLarge, err)
+	}
 	return err
 }
 

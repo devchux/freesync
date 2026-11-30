@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/devchux/freesync/internal/storage"
 	"golang.org/x/crypto/ssh"
 )
@@ -34,7 +35,13 @@ type StorageConfig struct {
 }
 
 type S3StorageConfig struct {
-	Bucket string
+	Bucket          string
+	Endpoint        string `json:"endpoint,omitempty"`
+	Region          string `json:"region,omitempty"`
+	AccessKeyID     string `json:"accessKeyId,omitempty"`
+	SecretAccessKey string `json:"secretAccessKey,omitempty"`
+	SessionToken    string `json:"sessionToken,omitempty"`
+	CredentialRef   string `json:"credentialRef,omitempty"`
 }
 
 type AzureBlobStorageConfig struct {
@@ -81,7 +88,10 @@ func NewStorage(ctx context.Context, cfg StorageConfig) (*Storage, error) {
 	var err error
 	switch cfg.Provider {
 	case StorageS3:
-		backend, err = storage.NewS3(ctx, cfg.S3.Bucket)
+		s3 := cfg.S3
+		backend, err = storage.NewS3(ctx, s3.Bucket, s3.Endpoint, s3.Region, aws.Credentials{
+			AccessKeyID: s3.AccessKeyID, SecretAccessKey: s3.SecretAccessKey, SessionToken: s3.SessionToken,
+		})
 	case StorageAzureBlob:
 		backend, err = storage.NewAzureBlob(cfg.AzureBlob.ServiceURL, cfg.AzureBlob.Container)
 	case StorageSFTP:
@@ -127,6 +137,13 @@ func (s *Storage) write(ctx context.Context, key string, body io.ReadSeeker, rep
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if backend, ok := s.backend.(*storage.SFTP); ok && !replace {
+		err := backend.PutNew(ctx, key, body)
+		if errors.Is(err, storage.ErrFileChanged) {
+			return fmt.Errorf("%w: %q", ErrObjectExists, key)
+		}
+		return err
+	}
 	if writer, ok := s.backend.(conditionalWriter); ok {
 		return s.writeConditional(ctx, writer, key, body, replace)
 	}
@@ -147,6 +164,9 @@ func (s *Storage) write(ctx context.Context, key string, body io.ReadSeeker, rep
 	case !exists && replace:
 		return fmt.Errorf("%w: %q", ErrObjectNotFound, key)
 	default:
+		if backend, ok := s.backend.(*storage.Cloudinary); ok && !replace {
+			return backend.PutNew(ctx, key, body)
+		}
 		return s.backend.Put(ctx, key, body)
 	}
 }

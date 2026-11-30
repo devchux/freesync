@@ -99,6 +99,15 @@ func validSFTPKey(key string) bool {
 // Put stages the upload alongside its destination and publishes it with the
 // OpenSSH POSIX rename extension after the file has been fully written.
 func (s *SFTP) Put(ctx context.Context, key string, body io.ReadSeeker) error {
+	return s.put(ctx, key, body, true)
+}
+
+// PutNew publishes a staged file using the non-replacing SFTP rename operation.
+func (s *SFTP) PutNew(ctx context.Context, key string, body io.ReadSeeker) error {
+	return s.put(ctx, key, body, false)
+}
+
+func (s *SFTP) put(ctx context.Context, key string, body io.ReadSeeker, replace bool) error {
 	if !validSFTPKey(key) {
 		return fmt.Errorf("invalid SFTP key %q", key)
 	}
@@ -108,7 +117,7 @@ func (s *SFTP) Put(ctx context.Context, key string, body io.ReadSeeker) error {
 	}
 	defer closeConn()
 
-	if _, ok := client.HasExtension("posix-rename@openssh.com"); !ok {
+	if _, ok := client.HasExtension("posix-rename@openssh.com"); !ok && replace {
 		return errors.New("SFTP server must support posix-rename@openssh.com for uploads")
 	}
 	target := path.Join(s.root, key)
@@ -126,8 +135,17 @@ func (s *SFTP) Put(ctx context.Context, key string, body io.ReadSeeker) error {
 		client.Remove(temp)
 		return fmt.Errorf("write SFTP object %q: %w", key, errors.Join(err, ctx.Err()))
 	}
-	if err := client.PosixRename(temp, target); err != nil {
+	publish := client.Rename
+	if replace {
+		publish = client.PosixRename
+	}
+	if err := publish(temp, target); err != nil {
 		client.Remove(temp)
+		if !replace {
+			if _, statErr := client.Lstat(target); statErr == nil {
+				return ErrFileChanged
+			}
+		}
 		return fmt.Errorf("publish SFTP object %q: %w", key, errors.Join(err, ctx.Err()))
 	}
 	return nil
@@ -212,4 +230,76 @@ func (s *SFTP) Delete(ctx context.Context, key string) error {
 		return fmt.Errorf("delete SFTP object %q: %w", key, errors.Join(err, ctx.Err()))
 	}
 	return nil
+}
+
+// MakeDirectory creates one directory under the configured storage root.
+func (s *SFTP) MakeDirectory(ctx context.Context, key string) error {
+	if !validSFTPKey(key) {
+		return errors.New("invalid SFTP directory")
+	}
+	client, closeConn, err := s.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeConn()
+	return client.Mkdir(path.Join(s.root, key))
+}
+
+// ListDirectory returns immediate children, including empty directories.
+func (s *SFTP) ListDirectory(ctx context.Context, directory string) ([]Object, error) {
+	if directory != "" && !validSFTPKey(directory) {
+		return nil, errors.New("invalid SFTP directory")
+	}
+	client, closeConn, err := s.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer closeConn()
+	current := s.root
+	if directory != "" {
+		for part := range strings.SplitSeq(directory, "/") {
+			current = path.Join(current, part)
+			info, err := client.Lstat(current)
+			if err != nil {
+				return nil, err
+			}
+			if !info.IsDir() {
+				return nil, errors.New("SFTP path is not a directory")
+			}
+		}
+	}
+	entries, err := client.ReadDirContext(ctx, current)
+	if err != nil {
+		return nil, err
+	}
+	objects := make([]Object, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if !validSFTPKey(name) {
+			continue
+		}
+		if entry.IsDir() {
+			name += "/"
+		} else if !entry.Mode().IsRegular() {
+			continue
+		}
+		objects = append(objects, Object{Key: name, Size: entry.Size(), LastModified: entry.ModTime()})
+	}
+	return objects, nil
+}
+
+func (s *SFTP) RemoveBrowserDirectory(ctx context.Context, key string) error {
+	if !validSFTPKey(key) {
+		return errors.New("invalid SFTP directory")
+	}
+	client, closeConn, err := s.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeConn()
+	err = client.RemoveDirectory(path.Join(s.root, key))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }

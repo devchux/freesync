@@ -11,6 +11,11 @@ import (
 
 // MakeDirectory creates the conventional zero-byte slash marker.
 func (s *Storage) MakeDirectory(ctx context.Context, key string) error {
+	if backend, ok := s.backend.(interface {
+		MakeDirectory(context.Context, string) error
+	}); ok {
+		return backend.MakeDirectory(ctx, key)
+	}
 	marker := key + "/"
 	objects, err := s.List(ctx, marker)
 	if err != nil {
@@ -50,4 +55,18 @@ func (s *Storage) RemoveDirectory(ctx context.Context, key string) error {
 		return storage.ErrDirectoryNotEmpty
 	}
 	return s.CommitDelete(ctx, marker, info.Revision)
+}
+
+// RemoveBrowserDirectory removes an empty directory or an implicit object prefix.
+func (s *Storage) RemoveBrowserDirectory(ctx context.Context, key string) error {
+	if backend, ok := s.backend.(interface {
+		RemoveBrowserDirectory(context.Context, string) error
+	}); ok {
+		return backend.RemoveBrowserDirectory(ctx, key)
+	}
+	err := s.RemoveDirectory(ctx, key)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }

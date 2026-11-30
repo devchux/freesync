@@ -34,11 +34,11 @@ type Server struct {
 	DB           *sql.DB
 	DatabaseType string
 	Contents     Contents
-	AdminToken   string
 	mu           sync.RWMutex
 	authMu       sync.Mutex
 	authWindow   time.Time
 	authAttempts int
+	mounts       mountGrants
 }
 
 func secret() string { return rand.Text() + rand.Text() }
@@ -79,25 +79,36 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
-	if action == "backup" || action == "claim" {
-		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if s.AdminToken == "" || subtle.ConstantTimeCompare([]byte(digest(token)), []byte(digest(s.AdminToken))) != 1 {
+	if action == "backup" {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		switch {
-		case action == "backup" && r.Method == http.MethodGet:
-			s.respondError(w, s.archive(w, ctx, drive, true))
-		case action == "claim" && r.Method == http.MethodPost:
-			s.respondError(w, s.claim(ctx, drive, r.URL.Query().Get("email")))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+		var hash string
+		err := s.DB.QueryRowContext(ctx, "SELECT token_hash FROM managed_backup_token WHERE id = 1").Scan(&hash)
+		if err != nil {
+			s.respondError(w, err)
+			return
 		}
+		if subtle.ConstantTimeCompare([]byte(digest(token)), []byte(hash)) != 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		s.respondError(w, s.archive(w, ctx, drive, true))
 		return
 	}
-	account, err := s.account(r)
+	account, canWrite, err := s.driveAccount(r, drive, action)
 	if err != nil {
 		s.accountError(w, err)
+		return
+	}
+	if action == "claim-invite" && r.Method == http.MethodPost {
+		s.respondError(w, s.claimInvite(r, drive, account))
 		return
 	}
 	if action == "create" && r.Method == http.MethodPost {
@@ -116,6 +127,13 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 	}
 	owner := ownerID == account.ID
 	switch action {
+	case "invite-links":
+		if !owner {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		s.respondError(w, s.inviteLinks(w, r, drive, account))
+		return
 	case "invite", "grant", "revoke", "members", "history":
 		if !owner {
 			w.WriteHeader(http.StatusForbidden)
@@ -145,6 +163,7 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 		}
 		writable = grant.Writable != 0
 	}
+	writable = writable && canWrite
 	if r.Method != http.MethodGet && !writable {
 		w.WriteHeader(http.StatusForbidden)
 		return

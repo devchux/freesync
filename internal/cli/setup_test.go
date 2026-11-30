@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/database"
 )
 
@@ -53,7 +54,7 @@ func TestPromptSettings(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			want := settings{Folder: folder, Database: database.Config{Type: tt.backend, Address: address}}
+			want := config.Settings{Folder: folder, Database: database.Config{Type: tt.backend, Address: address}}
 			if cfg != want {
 				t.Fatalf("got %+v, want %+v", cfg, want)
 			}
@@ -65,10 +66,10 @@ func TestPromptSettings(t *testing.T) {
 			}
 
 			path := filepath.Join(t.TempDir(), "freesync", "settings.json")
-			if err := writeSettings(path, cfg); err != nil {
+			if err := config.WriteSettings(path, cfg); err != nil {
 				t.Fatal(err)
 			}
-			saved, err := readSettings(path)
+			saved, err := config.ReadSettings(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,16 +82,16 @@ func TestPromptSettings(t *testing.T) {
 
 func TestMountUsesSavedDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	defaultDB, err := mountDatabaseConfig(path)
+	defaultDB, err := config.MountDatabaseConfig(path)
 	if err != nil || defaultDB.Type != database.SQLite {
 		t.Fatalf("default database = %+v, error %v", defaultDB, err)
 	}
 
 	want := database.Config{Type: database.PostgreSQL, Address: "postgres://localhost/freesync"}
-	if err := writeSettings(path, settings{Database: want}); err != nil {
+	if err := config.WriteSettings(path, config.Settings{Database: want}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := mountDatabaseConfig(path)
+	got, err := config.MountDatabaseConfig(path)
 	if err != nil || got != want {
 		t.Fatalf("database = %+v, error %v", got, err)
 	}

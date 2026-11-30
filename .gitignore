@@ -1,0 +1,9 @@
+# Build output
+/bin/
+/freesync
+/freesync.exe
+
+# Finder and File Explorer metadata
+.DS_Store
+Thumbs.db
+Desktop.ini

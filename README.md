@@ -140,6 +140,8 @@ In the terminal running the mount, type `refresh` and press Enter to clear both 
 
 On writable mounts, the terminal reports uploads as pending, uploading, committed, conflicted, or pending retry. A committed message means the provider operation completed and FreeSync recorded completion. If an upload conflicts, the terminal also prints where the staged copy was retained.
 
+Managed mounts negotiate chunks for full-file uploads over 2 MiB when the server supports it. A replacement can reuse chunks from the current revision of the destination file. The mount reports bytes sent and total payload bytes at roughly 10% intervals. For a negotiated upload, those counts cover the missing chunks. Wait for `committed` to confirm the new revision is published.
+
 ## Self-host a managed drive
 
 A FreeSync server provides per-drive sharing and revision checks. It stores metadata and permissions in SQLite, PostgreSQL, or MySQL and uses the existing storage service for file contents. Run one server per managed database and configure a dedicated bucket, container, or storage root with `freesync drive setup`. The server stores internal objects under `.freesync-managed/`.

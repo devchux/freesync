@@ -113,6 +113,9 @@ func decodeJob(record service.WriteRecord) (writeJob, error) {
 	if job.Body != "" && (filepath.Base(job.Body) != job.Body || !strings.HasPrefix(job.Body, "upload-")) {
 		return job, errors.New("write queue contains an invalid staged file name")
 	}
+	if !validDelta(job) {
+		return job, errors.New("write queue contains an invalid staged patch")
+	}
 	return job, nil
 }
 

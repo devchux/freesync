@@ -37,6 +37,7 @@ type writeJob struct {
 	SourceRevision string
 	Body           string
 	Size           int64
+	Delta          *writeDelta `json:",omitempty"`
 	Modified       time.Time
 	Attempted      bool
 	Blocked        bool
@@ -143,6 +144,12 @@ func (q *writeQueue) enqueue(job writeJob) error {
 // save queues an immutable snapshot. An edit can replace its own queued
 // snapshot while that snapshot has yet to be sent to the provider.
 func (q *writeQueue) save(key, revision, previous string, file *os.File) (string, error) {
+	return q.saveSnapshot(key, previous, func() (writeJob, error) {
+		return q.snapshot(key, revision, file)
+	})
+}
+
+func (q *writeQueue) saveSnapshot(key, previous string, snapshot func() (writeJob, error)) (string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.journalErr != nil {
@@ -157,7 +164,7 @@ func (q *writeQueue) save(key, revision, previous string, file *os.File) (string
 		// a new remote revision before any further write.
 		return "", errWritePending
 	}
-	newJob, err := q.snapshot(key, revision, file)
+	newJob, err := snapshot()
 	if err != nil {
 		return "", err
 	}
@@ -179,16 +186,22 @@ func (q *writeQueue) snapshot(key, revision string, file *os.File) (writeJob, er
 	if err != nil {
 		return writeJob{}, err
 	}
+	return q.stage(key, revision, info, nil, func(body *os.File) error {
+		_, err := io.Copy(body, io.NewSectionReader(file, 0, info.Size()))
+		return err
+	})
+}
+
+func (q *writeQueue) stage(key, revision string, info fs.FileInfo, delta *writeDelta, write func(*os.File) error) (writeJob, error) {
 	body, err := os.CreateTemp(q.dir, "upload-*")
 	if err != nil {
 		return writeJob{}, err
 	}
-	_, copyErr := io.Copy(body, io.NewSectionReader(file, 0, info.Size()))
-	if err := q.seal(body, copyErr); err != nil {
+	if err := q.seal(body, write(body)); err != nil {
 		return writeJob{}, err
 	}
 	return writeJob{ID: rand.Text(), Key: key, Revision: revision, Body: filepath.Base(body.Name()),
-		Size: info.Size(), Modified: info.ModTime()}, nil
+		Size: info.Size(), Modified: info.ModTime(), Delta: delta}, nil
 }
 
 // seal makes a staged file durable before its name goes into the journal.
@@ -410,7 +423,17 @@ func (q *writeQueue) apply(ctx context.Context, job writeJob, replay bool) error
 	if !info.Mode().IsRegular() || info.Size() != job.Size {
 		return fmt.Errorf("staged upload %q has an unexpected type or size", job.Body)
 	}
-	if err := q.remote.CommitWrite(ctx, job.Key, job.Revision, job.ID, replay, body); err != nil {
+	if job.Delta != nil {
+		return q.applyDelta(ctx, job, body)
+	}
+	if remote, ok := q.remote.(interface {
+		CommitReplacement(context.Context, string, string, string, io.ReadSeeker, func(int64, int64)) error
+	}); ok {
+		err = remote.CommitReplacement(ctx, job.Key, job.Revision, job.ID, body, q.uploadProgress(job))
+	} else {
+		err = q.remote.CommitWrite(ctx, job.Key, job.Revision, job.ID, replay, body)
+	}
+	if err != nil {
 		return err
 	}
 	if job.Source != "" {
@@ -422,5 +445,23 @@ func (q *writeQueue) apply(ctx context.Context, job writeJob, replay bool) error
 func (q *writeQueue) report(job writeJob, state string) {
 	if job.Body != "" && q.invalidate != nil {
 		log.Printf("FreeSync upload %s %q: %s", job.ID, job.Key, state)
+	}
+}
+
+func (q *writeQueue) uploadProgress(job writeJob) func(int64, int64) {
+	if q.invalidate == nil {
+		return nil
+	}
+	last := -1
+	return func(sent, total int64) {
+		percent := 100
+		if total > 0 {
+			percent = int(float64(sent) * 100 / float64(total))
+		}
+		step := percent / 10
+		if step > last {
+			log.Printf("FreeSync upload %s %q: sent %d/%d bytes (%d%%)", job.ID, job.Key, sent, total, percent)
+			last = step
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devchux/freesync/internal/chunks"
 	"github.com/devchux/freesync/internal/service"
 	"github.com/devchux/freesync/internal/storage"
 	"github.com/winfsp/cgofuse/fuse"
@@ -164,5 +165,90 @@ func TestFilesystemStatfsReportsSpoolCapacity(t *testing.T) {
 	if stats.Frsize == 0 || stats.Blocks == 0 || stats.Blocks != total/stats.Frsize ||
 		stats.Bavail > stats.Blocks/2 || stats.Bavail != stats.Bfree {
 		t.Fatalf("unexpected spool capacity: %+v, total bytes %d", stats, total)
+	}
+}
+
+type testPatchRemote struct {
+	*testRemote
+	readBytes int
+	patch     chunks.Patch
+}
+
+func (*testPatchRemote) PatchSupported() bool { return true }
+
+func (r *testPatchRemote) ReadRange(ctx context.Context, file storage.FileInfo, offset int64, buffer []byte) (int, error) {
+	n, err := r.testRemote.ReadRange(ctx, file, offset, buffer)
+	r.readBytes += n
+	return n, err
+}
+
+func (r *testPatchRemote) CommitPatch(_ context.Context, key, revision, _ string, patch chunks.Patch) error {
+	if r.files[key].revision != revision {
+		return storage.ErrFileChanged
+	}
+	r.patch = patch
+	return nil
+}
+
+func TestFilesystemManagedPatchSurvivesRemount(t *testing.T) {
+	ctx := t.Context()
+	remote := &testPatchRemote{testRemote: &testRemote{
+		files: map[string]testObject{"report": {body: "abcdefghij", revision: "original"}},
+	}}
+	dir := t.TempDir()
+	queue, err := openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if queue != nil {
+			queue.close()
+		}
+	}()
+	mount := &filesystem{store: remote, queue: queue, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+	code, handle := mount.Open("/report", fuse.O_RDWR)
+	if code != 0 {
+		t.Fatalf("open for edit returned %d", code)
+	}
+	if remote.readBytes != 0 {
+		t.Fatalf("open fetched %d bytes", remote.readBytes)
+	}
+	if n := mount.Write("/report", []byte("X"), 1, handle); n != 1 {
+		t.Fatalf("edit returned %d", n)
+	}
+	if code := mount.Truncate("/report", 4, handle); code != 0 {
+		t.Fatalf("truncate returned %d", code)
+	}
+	if n := mount.Write("/report", []byte("Y"), 5, handle); n != 1 {
+		t.Fatalf("extension returned %d", n)
+	}
+	if code := mount.Release("/report", handle); code != 0 {
+		t.Fatalf("release returned %d", code)
+	}
+	if remote.readBytes != 0 {
+		t.Fatalf("save fetched %d bytes", remote.readBytes)
+	}
+	queue.close()
+	queue, err = openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mount.queue = queue
+	code, handle = mount.Open("/report", fuse.O_RDONLY)
+	if code != 0 {
+		t.Fatalf("open after remount returned %d", code)
+	}
+	buffer := make([]byte, 6)
+	if n := mount.Read("/report", buffer, 0, handle); n != 6 || string(buffer) != "aXcd\x00Y" {
+		t.Fatalf("queued read returned %d, %q", n, buffer)
+	}
+	mount.Release("/report", handle)
+	queue.drain(ctx)
+	if remote.commits != 0 || remote.patch.Size != 6 || remote.patch.Preserved != 4 || len(remote.patch.Edits) != 2 {
+		t.Fatalf("full commits %d, patch %+v", remote.commits, remote.patch)
+	}
+	if remote.patch.Edits[0].Offset != 1 || string(remote.patch.Edits[0].Data) != "X" ||
+		remote.patch.Edits[1].Offset != 5 || string(remote.patch.Edits[1].Data) != "Y" {
+		t.Fatalf("incorrect patch edits: %+v", remote.patch.Edits)
 	}
 }

@@ -251,7 +251,7 @@ func (f *filesystem) localEntry(key string) (service.DriveEntry, bool) {
 	return service.DriveEntry{}, ok
 }
 
-func (f *filesystem) lookup(ctx context.Context, name string) (service.DriveEntry, error) {
+Cafunc (f *filesystem) lookup(ctx context.Context, name string) (service.DriveEntry, error) {
 	return f.lookupEntry(ctx, name, f.readDirectory)
 }
 
@@ -401,12 +401,12 @@ func (f *filesystem) Open(name string, flags int) (int, uint64) {
 	if f.queue != nil {
 		if edit := f.activeEdit(entry.File.Key); edit != nil {
 			if local, err := os.Open(edit.local.Name()); err == nil {
-				return 0, f.addHandle(&openFile{info: edit.info, local: local})
+				return 0, f.addHandle(&openFile{info: edit.info, local: local, delta: edit.delta})
 			}
 		}
 		local, job, err := f.queue.localFile(entry.File.Key)
 		if err == nil {
-			return 0, f.addHandle(&openFile{info: storage.FileInfo{Object: job.object()}, local: local})
+			return 0, f.addHandle(&openFile{info: storage.FileInfo{Object: job.object(), Revision: job.Revision}, local: local, delta: job.Delta})
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return fileStatus(err), 0
@@ -425,6 +425,21 @@ func (f *filesystem) Read(_ string, buffer []byte, offset int64, handle uint64) 
 	file := f.handle(handle)
 	if file == nil {
 		return -fuse.EBADF
+	}
+	if file.delta != nil {
+		f.mutations.Lock()
+		defer f.mutations.Unlock()
+		info, err := file.local.Stat()
+		if err != nil {
+			return fileStatus(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		n, err := file.deltaReader(ctx, f.store, info.Size()).ReadAt(buffer, offset)
+		if err != nil && err != io.EOF {
+			return fileStatus(err)
+		}
+		return n
 	}
 	if file.local != nil {
 		n, err := file.local.ReadAt(buffer, offset)

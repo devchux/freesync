@@ -200,18 +200,12 @@ func (s *Server) restoreVersion(r *http.Request, drive, member, key string) erro
 }
 
 func (s *Server) copyRevision(ctx context.Context, dst io.Writer, revision string, size int64) error {
-	buffer := make([]byte, min(size, 1<<20))
-	for offset := int64(0); offset < size; {
-		chunk := buffer[:min(int64(len(buffer)), size-offset)]
-		if err := s.read(ctx, revision, offset, chunk); err != nil {
-			return err
-		}
-		if _, err := dst.Write(chunk); err != nil {
-			return err
-		}
-		offset += int64(len(chunk))
+	reader, err := revisionReader(ctx, s.Contents, revision)
+	if err != nil {
+		return err
 	}
-	return nil
+	_, err = io.CopyBuffer(dst, io.NewSectionReader(reader, 0, size), make([]byte, 1<<20))
+	return err
 }
 
 // MaintainHistory expires versions and retries storage deletions while the server is running.
@@ -224,6 +218,9 @@ func (s *Server) MaintainHistory(ctx context.Context) {
 			log.Printf("Sweep managed history: %v", err)
 		}
 		s.reclaim(ctx)
+		if err := s.reclaimChunks(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("Reclaim managed chunks: %v", err)
+		}
 		s.mu.Unlock()
 		select {
 		case <-ctx.Done():

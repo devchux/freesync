@@ -19,9 +19,11 @@ import (
 )
 
 type Client struct {
-	endpoint string
-	token    string
-	writable bool
+	endpoint    string
+	token       string
+	writable    bool
+	patch       bool
+	chunkUpload bool
 }
 
 func NewClient(endpoint, drive, token string) (*Client, error) {
@@ -126,6 +128,8 @@ func (c *Client) Request(ctx context.Context, method, action string, params url.
 	}
 	res.Body.Close()
 	switch res.StatusCode {
+	case http.StatusBadRequest:
+		return nil, fs.ErrInvalid
 	case http.StatusUnauthorized:
 		return nil, ErrSessionExpired
 	case http.StatusForbidden:
@@ -133,7 +137,7 @@ func (c *Client) Request(ctx context.Context, method, action string, params url.
 	case http.StatusNotFound:
 		return nil, fs.ErrNotExist
 	case http.StatusConflict:
-		if action == "file" || action == "read" || action == "restore" {
+		if action == "file" || action == "chunk-plan" || action == "read" || action == "restore" {
 			return nil, storage.ErrFileChanged
 		}
 		return nil, fs.ErrExist
@@ -156,8 +160,25 @@ func (c *Client) get(ctx context.Context, action string, params url.Values, resu
 }
 
 func (c *Client) CheckAccess(ctx context.Context) error {
-	return c.get(ctx, "access", nil, &c.writable)
+	c.patch, c.chunkUpload = false, false
+	if err := c.get(ctx, "access", nil, &c.writable); err != nil || !c.writable {
+		return err
+	}
+	if err := c.checkFeature(ctx, "patch-support", &c.patch); err != nil || !c.patch {
+		return err
+	}
+	return c.checkFeature(ctx, "chunk-upload-support", &c.chunkUpload)
 }
+
+func (c *Client) checkFeature(ctx context.Context, action string, supported *bool) error {
+	err := c.get(ctx, action, nil, supported)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrInvalid) {
+		return nil
+	}
+	return err
+}
+
+func (c *Client) PatchSupported() bool { return c.patch }
 
 func (c *Client) WritableMount() bool { return c.writable }
 
@@ -210,11 +231,7 @@ func (c *Client) ReadRange(ctx context.Context, file storage.FileInfo, offset in
 }
 
 func (c *Client) CommitWrite(ctx context.Context, key, revision, id string, _ bool, body io.ReadSeeker) error {
-	response, err := c.Request(ctx, http.MethodPut, "file", url.Values{"path": {key}, "revision": {revision}, "commit": {id}}, body)
-	if err != nil {
-		return err
-	}
-	return response.Close()
+	return c.commitFull(ctx, key, revision, id, body, nil)
 }
 
 func (c *Client) CommitDelete(ctx context.Context, key, revision string) error {

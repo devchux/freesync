@@ -21,6 +21,7 @@ type openFile struct {
 	info  storage.FileInfo
 	local *os.File
 	edit  *workingEdit
+	delta *writeDelta
 }
 
 type workingEdit struct {
@@ -84,21 +85,30 @@ func (f *filesystem) beginEdit(name string, flags int, create bool) (int, uint64
 		return fileStatus(err), 0
 	}
 	truncate := flags&fuse.O_TRUNC != 0
-	if !missing && !truncate {
-		var err error
-		if previous != nil {
+	var delta *writeDelta
+	if previous != nil && job.Delta != nil && !truncate {
+		delta = job.Delta.clone()
+		err = delta.copyTo(file, previous, job.Size)
+	} else if !missing && !truncate {
+		switch {
+		case previous != nil:
 			_, err = io.Copy(file, previous)
-		} else {
-			err = f.download(ctx, info, file)
-		}
-		if err != nil {
-			file.Close()
-			os.Remove(file.Name())
-			return fileStatus(err), 0
+		default:
+			if remote, ok := f.queue.remote.(patchWriter); ok && remote.PatchSupported() && info.Size > 0 && enableSparse(file) == nil {
+				delta = &writeDelta{Preserved: info.Size}
+				err = file.Truncate(info.Size)
+			} else {
+				err = f.download(ctx, info, file)
+			}
 		}
 	}
+	if err != nil {
+		file.Close()
+		os.Remove(file.Name())
+		return fileStatus(err), 0
+	}
 	opened = true
-	return 0, f.addHandle(&openFile{info: info, local: file,
+	return 0, f.addHandle(&openFile{info: info, local: file, delta: delta,
 		edit: &workingEdit{dirty: missing || truncate, snapshot: job.ID, append: flags&fuse.O_APPEND != 0}})
 }
 
@@ -188,6 +198,9 @@ func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) i
 		return fileStatus(err)
 	}
 	if n != 0 {
+		if file.delta != nil {
+			file.delta.mark(offset, offset+int64(n))
+		}
 		file.edit.dirty = true
 	}
 	return n
@@ -213,7 +226,15 @@ func (f *filesystem) flush(file *openFile) error {
 	if !file.edit.dirty {
 		return nil
 	}
-	id, err := f.queue.save(file.info.Key, file.info.Revision, file.edit.snapshot, file.local)
+	var id string
+	var err error
+	if file.delta == nil {
+		id, err = f.queue.save(file.info.Key, file.info.Revision, file.edit.snapshot, file.local)
+	} else {
+		id, err = f.queue.saveSnapshot(file.info.Key, file.edit.snapshot, func() (writeJob, error) {
+			return f.snapshotDelta(file)
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -281,6 +302,9 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 	}
 	err := file.local.Truncate(size)
 	if err == nil {
+		if file.delta != nil {
+			file.delta.truncate(size)
+		}
 		file.edit.dirty = true
 	} else {
 		file.edit.writeErr = err
@@ -292,4 +316,27 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 		}
 	}
 	return fileStatus(err)
+}
+
+func (f *filesystem) snapshotDelta(file *openFile) (writeJob, error) {
+	info, err := file.local.Stat()
+	if err != nil {
+		return writeJob{}, err
+	}
+	if file.delta.fitsPatch() {
+		return f.queue.stage(file.info.Key, file.info.Revision, info, file.delta.clone(), func(body *os.File) error {
+			return file.delta.copyTo(body, file.local, info.Size())
+		})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	reader := file.deltaReader(ctx, f.store, info.Size())
+	return f.queue.stage(file.info.Key, file.info.Revision, info, nil, func(body *os.File) error {
+		_, err := io.Copy(body, io.NewSectionReader(reader, 0, info.Size()))
+		return err
+	})
+}
+
+func (file *openFile) deltaReader(ctx context.Context, store rangeReader, size int64) deltaReader {
+	return deltaReader{ctx: ctx, store: store, base: file.info, size: size, local: file.local, delta: file.delta}
 }

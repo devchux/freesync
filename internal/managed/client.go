@@ -24,6 +24,7 @@ type Client struct {
 	writable    bool
 	patch       bool
 	chunkUpload bool
+	smallFiles  bool
 }
 
 func NewClient(endpoint, drive, token string) (*Client, error) {
@@ -137,7 +138,7 @@ func (c *Client) Request(ctx context.Context, method, action string, params url.
 	case http.StatusNotFound:
 		return nil, fs.ErrNotExist
 	case http.StatusConflict:
-		if action == "move-file" || action == "file" || action == "chunk-plan" || action == "read" || action == "restore" || action == "write-session" {
+		if action == "move-file" || action == "file" || action == "chunk-plan" || action == "read" || action == "restore" || action == "write-session" || action == "small-file" {
 			return nil, storage.ErrFileChanged
 		}
 		return nil, fs.ErrExist
@@ -160,8 +161,11 @@ func (c *Client) get(ctx context.Context, action string, params url.Values, resu
 }
 
 func (c *Client) CheckAccess(ctx context.Context) error {
-	c.patch, c.chunkUpload = false, false
+	c.patch, c.chunkUpload, c.smallFiles = false, false, false
 	if err := c.get(ctx, "access", nil, &c.writable); err != nil || !c.writable {
+		return err
+	}
+	if err := c.checkFeature(ctx, "small-file-support", &c.smallFiles); err != nil {
 		return err
 	}
 	if err := c.checkFeature(ctx, "patch-support", &c.patch); err != nil || !c.patch {
@@ -177,6 +181,8 @@ func (c *Client) checkFeature(ctx context.Context, action string, supported *boo
 	}
 	return err
 }
+
+func (c *Client) SmallFileSupported() bool { return c.smallFiles }
 
 func (c *Client) PatchSupported() bool { return c.patch }
 

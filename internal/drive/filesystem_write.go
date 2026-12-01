@@ -189,12 +189,15 @@ func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) i
 	if !f.writable() {
 		return -fuse.EROFS
 	}
-	f.mutations.Lock()
-	defer f.mutations.Unlock()
 	file := f.handle(handle)
 	if file != nil && file.cloudWriter {
+		file.cloud.mu.Lock()
+		defer file.cloud.mu.Unlock()
 		return f.writeCloud(file.cloud, data, offset)
 	}
+	f.mutations.Lock()
+	defer f.mutations.Unlock()
+	file = f.handle(handle)
 	if file == nil || file.edit == nil {
 		return -fuse.EBADF
 	}
@@ -247,6 +250,14 @@ func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) i
 }
 
 func (f *filesystem) Flush(_ string, handle uint64) int {
+	if file := f.handle(handle); file != nil && file.cloud != nil {
+		if !file.cloudWriter {
+			return 0
+		}
+		file.cloud.mu.Lock()
+		defer file.cloud.mu.Unlock()
+		return fileStatus(f.publishCloud(file.cloud))
+	}
 	f.mutations.Lock()
 	defer f.mutations.Unlock()
 	return fileStatus(f.flush(f.handle(handle)))
@@ -257,9 +268,6 @@ func (f *filesystem) Fsync(name string, _ bool, handle uint64) int {
 }
 
 func (f *filesystem) flush(file *openFile) error {
-	if file != nil && file.cloudWriter {
-		return f.publishCloud(file.cloud)
-	}
 	if file == nil || file.edit == nil {
 		return nil
 	}
@@ -292,14 +300,7 @@ func (f *filesystem) release(handle uint64) int {
 		return 0
 	}
 	if file.cloud != nil {
-		err := f.flush(file)
-		f.mu.Lock()
-		delete(f.open, handle)
-		if file.cloudWriter {
-			delete(f.writers, file.info.Key)
-		}
-		f.mu.Unlock()
-		return fileStatus(err)
+		return f.releaseCloudHandle(handle, file)
 	}
 	var err error
 	var handedOff, closed bool
@@ -344,6 +345,9 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 	if size < 0 {
 		return -fuse.EINVAL
 	}
+	if f.cloud != nil {
+		return f.truncateCloudHandle(name, size, handle)
+	}
 	f.mutations.Lock()
 	defer f.mutations.Unlock()
 	file := f.handle(handle)
@@ -361,16 +365,6 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 			return f.release(id)
 		}
 		handle, file = id, f.handle(id)
-	}
-	if file.cloudWriter {
-		err := f.truncateCloud(file.cloud, size)
-		if temporary {
-			status := f.release(handle)
-			if err == nil {
-				return status
-			}
-		}
-		return fileStatus(err)
 	}
 	if file.edit == nil {
 		return -fuse.EBADF

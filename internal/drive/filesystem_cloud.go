@@ -4,10 +4,12 @@ package drive
 
 import (
 	"context"
+	"crypto/rand"
 	"io"
 	"io/fs"
 	"math"
 	"path"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,11 +25,27 @@ type cloudWriteRemote interface {
 	PublishWriteSession(context.Context, string, string, int64) (string, error)
 }
 
-const cloudBlockSize = 1 << 20
+type smallCloudRemote interface {
+	SmallFileSupported() bool
+	CommitSmallFile(context.Context, string, string, string, []byte) (string, error)
+}
 
-// Mutations serialize session operations. Attributes are also read by lookup
-// and readdir, which may run concurrently with an upload.
+const (
+	cloudBlockSize      = 1 << 20
+	cloudSmallFileLimit = 256 << 10
+	cloudBufferBudget   = 16 << 20
+)
+
+// Each edit serializes its I/O. Lookup and readdir can read its attributes concurrently.
 type cloudEdit struct {
+	mu         sync.Mutex
+	buffer     []byte
+	buffered   bool
+	commitID   string
+	publishing bool
+	closed     bool
+	closeErr   error
+
 	info              storage.FileInfo
 	attributes        atomic.Pointer[storage.Object]
 	session           string
@@ -51,16 +69,21 @@ func (f *filesystem) beginCloudEdit(name, key string, flags int, create bool) (i
 	}
 	edit := &cloudEdit{info: info, dirty: missing, appendMode: flags&fuse.O_APPEND != 0}
 	object := info.Object
-	if missing {
-		object.LastModified = time.Now()
+	truncated := flags&fuse.O_TRUNC != 0
+	if missing || truncated {
+		object.Size, object.LastModified = 0, time.Now()
+		edit.dirty = true
+		edit.buffered = f.smallFiles != nil
 	}
 	edit.attributes.Store(&object)
-	if err := f.startCloudSession(ctx, edit); err != nil {
-		return fileStatus(err), 0
-	}
-	if flags&fuse.O_TRUNC != 0 && !missing {
-		if err := f.truncateCloud(edit, 0); err != nil {
+	if !edit.buffered {
+		if err := f.startCloudSession(ctx, edit); err != nil {
 			return fileStatus(err), 0
+		}
+		if truncated && !missing {
+			if err := f.stageCloud(ctx, edit, 0, nil); err != nil {
+				return fileStatus(err), 0
+			}
 		}
 	}
 	return 0, f.addHandle(&openFile{info: info, cloud: edit, cloudWriter: true})
@@ -86,24 +109,37 @@ func (f *filesystem) stageCloud(ctx context.Context, edit *cloudEdit, offset int
 		return err
 	}
 	edit.sequence++
+	edit.updateSize(offset, len(data))
+	return nil
+}
+
+func (edit *cloudEdit) updateSize(offset int64, length int) {
 	edit.dirty = true
 	object := *edit.attributes.Load()
-	object.Size = offset
-	if len(data) != 0 {
-		object.Size = max(edit.attributes.Load().Size, offset+int64(len(data)))
+	if length == 0 {
+		object.Size = offset
+	} else {
+		object.Size = max(object.Size, offset+int64(length))
 	}
 	object.LastModified = time.Now()
 	edit.attributes.Store(&object)
-	return nil
 }
 
 func (f *filesystem) truncateCloud(edit *cloudEdit, size int64) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return f.stageCloud(ctx, edit, size, nil)
+	return f.modifyCloud(ctx, edit, size, nil)
 }
 
 func (f *filesystem) writeCloud(edit *cloudEdit, data []byte, offset int64) int {
+	if edit.closed {
+		return -fuse.EBADF
+	}
+	if edit.publishing {
+		if err := f.publishCloud(edit); err != nil {
+			return fileStatus(err)
+		}
+	}
 	if edit.appendMode {
 		offset = edit.attributes.Load().Size
 	}
@@ -115,7 +151,7 @@ func (f *filesystem) writeCloud(edit *cloudEdit, data []byte, offset int64) int 
 	written := 0
 	for written < len(data) {
 		part := data[written:min(len(data), written+cloudBlockSize)]
-		if err := f.stageCloud(ctx, edit, offset+int64(written), part); err != nil {
+		if err := f.modifyCloud(ctx, edit, offset+int64(written), part); err != nil {
 			if written != 0 {
 				return written
 			}
@@ -127,6 +163,9 @@ func (f *filesystem) writeCloud(edit *cloudEdit, data []byte, offset int64) int 
 }
 
 func (f *filesystem) readCloud(edit *cloudEdit, data []byte, offset int64) int {
+	if edit.closeErr != nil {
+		return fileStatus(edit.closeErr)
+	}
 	if offset < 0 {
 		return -fuse.EINVAL
 	}
@@ -135,6 +174,9 @@ func (f *filesystem) readCloud(edit *cloudEdit, data []byte, offset int64) int {
 		return 0
 	}
 	data = data[:min(int64(len(data)), size-offset)]
+	if edit.buffered {
+		return copy(data, edit.buffer[offset:])
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	total := 0
@@ -162,12 +204,33 @@ func (f *filesystem) readCloud(edit *cloudEdit, data []byte, offset int64) int {
 }
 
 func (f *filesystem) publishCloud(edit *cloudEdit) error {
+	if edit.closed {
+		return edit.closeErr
+	}
 	if !edit.dirty {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	revision, err := f.cloud.PublishWriteSession(ctx, edit.info.Key, edit.session, edit.sequence)
+	if f.cloudUploads != nil {
+		select {
+		case f.cloudUploads <- struct{}{}:
+			defer func() { <-f.cloudUploads }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	var revision string
+	var err error
+	edit.publishing = true
+	if edit.buffered {
+		if edit.commitID == "" {
+			edit.commitID = rand.Text()
+		}
+		revision, err = f.smallFiles.CommitSmallFile(ctx, edit.info.Key, edit.info.Revision, edit.commitID, edit.buffer)
+	} else {
+		revision, err = f.cloud.PublishWriteSession(ctx, edit.info.Key, edit.session, edit.sequence)
+	}
 	if err != nil {
 		return err
 	}
@@ -176,7 +239,130 @@ func (f *filesystem) publishCloud(edit *cloudEdit) error {
 	}
 	edit.info.Object = *edit.attributes.Load()
 	edit.info.Revision = revision
-	edit.session, edit.dirty = "", false
+	edit.session, edit.commitID, edit.dirty, edit.publishing = "", "", false, false
+	f.freeCloudBuffer(edit)
 	f.invalidateWrite(writeJob{Key: edit.info.Key})
 	return nil
+}
+
+func (f *filesystem) modifyCloud(ctx context.Context, edit *cloudEdit, offset int64, data []byte) error {
+	if edit.closed {
+		return fuse.Error(-fuse.EBADF)
+	}
+	if edit.publishing {
+		if err := f.publishCloud(edit); err != nil {
+			return err
+		}
+	}
+	if edit.buffered {
+		size := offset
+		if len(data) != 0 {
+			size = max(int64(len(edit.buffer)), offset+int64(len(data)))
+		}
+		if size <= cloudSmallFileLimit && edit.session == "" && f.resizeCloudBuffer(edit, int(size)) {
+			copy(edit.buffer[min(offset, size):], data)
+			edit.updateSize(offset, len(data))
+			return nil
+		}
+		if err := f.spillCloudBuffer(ctx, edit); err != nil {
+			return err
+		}
+	}
+	return f.stageCloud(ctx, edit, offset, data)
+}
+
+func (f *filesystem) resizeCloudBuffer(edit *cloudEdit, size int) bool {
+	if size != 0 && edit.buffer == nil {
+		select {
+		case f.cloudBuffers <- struct{}{}:
+			edit.buffer = make([]byte, 0, cloudSmallFileLimit)
+		default:
+			return false
+		}
+	}
+	if size > len(edit.buffer) {
+		clear(edit.buffer[len(edit.buffer):size])
+	}
+	edit.buffer = edit.buffer[:size]
+	return true
+}
+
+func (f *filesystem) freeCloudBuffer(edit *cloudEdit) {
+	if edit.buffer != nil {
+		edit.buffer = nil
+		<-f.cloudBuffers
+	}
+	edit.buffered = false
+}
+
+func (f *filesystem) spillCloudBuffer(ctx context.Context, edit *cloudEdit) error {
+	if err := f.startCloudSession(ctx, edit); err != nil {
+		return err
+	}
+	if edit.info.Revision != "" && edit.sequence == 0 {
+		if err := f.cloud.StageWriteSession(ctx, edit.info.Key, edit.session, edit.sequence, 0, nil); err != nil {
+			return err
+		}
+		edit.sequence++
+	}
+	if len(edit.buffer) != 0 {
+		if err := f.cloud.StageWriteSession(ctx, edit.info.Key, edit.session, edit.sequence, 0, edit.buffer); err != nil {
+			return err
+		}
+		edit.sequence++
+	}
+	f.freeCloudBuffer(edit)
+	return nil
+}
+
+func (f *filesystem) truncateCloudHandle(name string, size int64, handle uint64) int {
+	file := f.handle(handle)
+	if file == nil {
+		flags := fuse.O_WRONLY
+		if size == 0 {
+			flags |= fuse.O_TRUNC
+		}
+		status, id := f.openWritable(name, flags, false)
+		if status != 0 {
+			return status
+		}
+		file = f.handle(id)
+		if size == 0 {
+			return f.releaseCloudHandle(id, file)
+		}
+		file.cloud.mu.Lock()
+		err := f.truncateCloud(file.cloud, size)
+		file.cloud.mu.Unlock()
+		status = f.releaseCloudHandle(id, file)
+		if err != nil {
+			return fileStatus(err)
+		}
+		return status
+	}
+	if !file.cloudWriter {
+		return -fuse.EBADF
+	}
+	file.cloud.mu.Lock()
+	defer file.cloud.mu.Unlock()
+	return fileStatus(f.truncateCloud(file.cloud, size))
+}
+
+func (f *filesystem) releaseCloudHandle(handle uint64, file *openFile) int {
+	var err error
+	if file.cloudWriter {
+		file.cloud.mu.Lock()
+		defer file.cloud.mu.Unlock()
+		if !file.cloud.closed {
+			err = f.publishCloud(file.cloud)
+			file.cloud.closed, file.cloud.closeErr = true, err
+			f.freeCloudBuffer(file.cloud)
+		}
+	}
+	f.mu.Lock()
+	delete(f.open, handle)
+	if file.cloudWriter && f.writers[file.info.Key] == file {
+		delete(f.writers, file.info.Key)
+	}
+	f.mu.Unlock()
+	return fileStatus(err)
 }

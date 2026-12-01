@@ -79,8 +79,8 @@ DELETE FROM managed_files WHERE drive = sqlc.arg(drive) AND path = sqlc.arg(path
 SELECT * FROM managed_commits WHERE drive = sqlc.arg(drive) AND member = sqlc.arg(member) AND id = sqlc.arg(id);
 
 -- name: InsertManagedCommit :exec
-INSERT INTO managed_commits (drive, member, id, path, base)
-VALUES (sqlc.arg(drive), sqlc.arg(member), sqlc.arg(id), sqlc.arg(path), sqlc.arg(base));
+INSERT INTO managed_commits (drive, member, id, path, base, published_revision)
+VALUES (sqlc.arg(drive), sqlc.arg(member), sqlc.arg(id), sqlc.arg(path), sqlc.arg(base), sqlc.arg(published_revision));
 
 -- name: InsertManagedLegacyMember :exec
 INSERT INTO managed_members (drive, name, credential, invited, writable)

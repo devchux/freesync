@@ -60,7 +60,7 @@ func (q *Queries) AllManagedAccounts(ctx context.Context) ([]ManagedAccount, err
 }
 
 const allManagedCommits = `-- name: AllManagedCommits :many
-SELECT drive, member, id, path, base FROM managed_commits
+SELECT drive, member, id, path, base, published_revision FROM managed_commits
 `
 
 func (q *Queries) AllManagedCommits(ctx context.Context) ([]ManagedCommit, error) {
@@ -78,6 +78,7 @@ func (q *Queries) AllManagedCommits(ctx context.Context) ([]ManagedCommit, error
 			&i.ID,
 			&i.Path,
 			&i.Base,
+			&i.PublishedRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -336,16 +337,17 @@ func (q *Queries) InsertManagedAccount(ctx context.Context, arg InsertManagedAcc
 }
 
 const insertManagedCommit = `-- name: InsertManagedCommit :exec
-INSERT INTO managed_commits (drive, member, id, path, base)
-VALUES (?1, ?2, ?3, ?4, ?5)
+INSERT INTO managed_commits (drive, member, id, path, base, published_revision)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
 `
 
 type InsertManagedCommitParams struct {
-	Drive  string
-	Member string
-	ID     string
-	Path   string
-	Base   string
+	Drive             string
+	Member            string
+	ID                string
+	Path              string
+	Base              string
+	PublishedRevision string
 }
 
 func (q *Queries) InsertManagedCommit(ctx context.Context, arg InsertManagedCommitParams) error {
@@ -355,6 +357,7 @@ func (q *Queries) InsertManagedCommit(ctx context.Context, arg InsertManagedComm
 		arg.ID,
 		arg.Path,
 		arg.Base,
+		arg.PublishedRevision,
 	)
 	return err
 }
@@ -510,7 +513,7 @@ func (q *Queries) ManagedAccountBySession(ctx context.Context, arg ManagedAccoun
 }
 
 const managedCommitByID = `-- name: ManagedCommitByID :one
-SELECT drive, member, id, path, base FROM managed_commits WHERE drive = ?1 AND member = ?2 AND id = ?3
+SELECT drive, member, id, path, base, published_revision FROM managed_commits WHERE drive = ?1 AND member = ?2 AND id = ?3
 `
 
 type ManagedCommitByIDParams struct {
@@ -528,6 +531,7 @@ func (q *Queries) ManagedCommitByID(ctx context.Context, arg ManagedCommitByIDPa
 		&i.ID,
 		&i.Path,
 		&i.Base,
+		&i.PublishedRevision,
 	)
 	return i, err
 }

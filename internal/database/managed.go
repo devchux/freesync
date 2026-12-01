@@ -87,11 +87,12 @@ func mysqlsqlManagedAccount(row mysqlsql.ManagedAccount) ManagedAccount {
 }
 func mysqlsqlManagedCommit(row mysqlsql.ManagedCommit) ManagedCommit {
 	return ManagedCommit{
-		Drive:  string(row.Drive),
-		Member: string(row.Member),
-		ID:     string(row.ID),
-		Path:   string(row.Path),
-		Base:   string(row.Base),
+		Drive:             string(row.Drive),
+		Member:            string(row.Member),
+		ID:                string(row.ID),
+		Path:              string(row.Path),
+		Base:              string(row.Base),
+		PublishedRevision: string(row.PublishedRevision),
 	}
 }
 func mysqlsqlManagedDriveMembersRow(row mysqlsql.ManagedDriveMembersRow) ManagedDriveMembersRow {
@@ -316,14 +317,14 @@ func (q ManagedQueries) InsertManagedAccount(ctx context.Context, id string, ema
 	}
 }
 
-func (q ManagedQueries) InsertManagedCommit(ctx context.Context, drive string, member string, id string, path string, base string) error {
+func (q ManagedQueries) InsertManagedCommit(ctx context.Context, drive string, member string, id string, path string, base string, revision string) error {
 	switch q.dialect {
 	case PostgreSQL:
-		return pgsql.New(q.db).InsertManagedCommit(ctx, pgsql.InsertManagedCommitParams{Drive: drive, Member: member, ID: id, Path: path, Base: base})
+		return pgsql.New(q.db).InsertManagedCommit(ctx, pgsql.InsertManagedCommitParams{Drive: drive, Member: member, ID: id, Path: path, Base: base, PublishedRevision: revision})
 	case MySQL:
-		return mysqlsql.New(q.db).InsertManagedCommit(ctx, mysqlsql.InsertManagedCommitParams{Drive: []byte(drive), Member: []byte(member), ID: []byte(id), Path: []byte(path), Base: []byte(base)})
+		return mysqlsql.New(q.db).InsertManagedCommit(ctx, mysqlsql.InsertManagedCommitParams{Drive: []byte(drive), Member: []byte(member), ID: []byte(id), Path: []byte(path), Base: []byte(base), PublishedRevision: []byte(revision)})
 	default:
-		return dbsql.New(q.db).InsertManagedCommit(ctx, dbsql.InsertManagedCommitParams{Drive: drive, Member: member, ID: id, Path: path, Base: base})
+		return dbsql.New(q.db).InsertManagedCommit(ctx, dbsql.InsertManagedCommitParams{Drive: drive, Member: member, ID: id, Path: path, Base: base, PublishedRevision: revision})
 	}
 }
 

@@ -48,6 +48,9 @@ type filesystem struct {
 	open         map[uint64]*openFile
 	queue        *writeQueue
 	cloud        cloudWriteRemote
+	smallFiles   smallCloudRemote
+	cloudBuffers chan struct{}
+	cloudUploads chan struct{}
 	mutations    sync.Mutex
 	attributeMu  sync.RWMutex
 	attributes   map[string]mountAttributes
@@ -62,6 +65,11 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 		files.cloud, _ = store.(cloudWriteRemote)
 		if files.cloud != nil {
 			cacheConfig.DiskPath = ""
+			files.cloudUploads = make(chan struct{}, 8)
+			if small, ok := store.(smallCloudRemote); ok && small.SmallFileSupported() {
+				files.smallFiles = small
+				files.cloudBuffers = make(chan struct{}, cloudBufferBudget/cloudSmallFileLimit)
+			}
 		}
 	}
 	files.directories = cache.New[string, []service.DriveEntry](cacheConfig.MetadataTTL, 64)
@@ -586,8 +594,8 @@ func (f *filesystem) Read(_ string, buffer []byte, offset int64, handle uint64) 
 		return -fuse.EBADF
 	}
 	if file.cloud != nil {
-		f.mutations.Lock()
-		defer f.mutations.Unlock()
+		file.cloud.mu.Lock()
+		defer file.cloud.mu.Unlock()
 		return f.readCloud(file.cloud, buffer, offset)
 	}
 	if file.delta != nil {
@@ -648,6 +656,9 @@ func (f *filesystem) activeEdit(key string) *openFile {
 }
 
 func (f *filesystem) Release(_ string, handle uint64) int {
+	if file := f.handle(handle); file != nil && file.cloud != nil {
+		return f.releaseCloudHandle(handle, file)
+	}
 	f.mutations.Lock()
 	defer f.mutations.Unlock()
 	return f.release(handle)

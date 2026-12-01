@@ -31,11 +31,12 @@ type ManagedBackupToken struct {
 }
 
 type ManagedCommit struct {
-	Drive  []byte
-	Member []byte
-	ID     []byte
-	Path   []byte
-	Base   []byte
+	Drive             []byte
+	Member            []byte
+	ID                []byte
+	Path              []byte
+	Base              []byte
+	PublishedRevision []byte
 }
 
 type ManagedDrife struct {

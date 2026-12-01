@@ -41,6 +41,7 @@ type Server struct {
 	Contents     Contents
 	mu           sync.RWMutex
 	drives       [64]sync.RWMutex
+	smallCommits [64]sync.Mutex
 	chunkSweep   chunkSweep
 	reclaimMu    sync.Mutex
 	reservations map[string]struct{}
@@ -76,6 +77,12 @@ func (s *Server) Protect(next http.Handler) http.Handler {
 	})
 }
 
+func driveLockIndex(drive string, count int) uint32 {
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(drive))
+	return hash.Sum32() % uint32(count)
+}
+
 // HandleDrive handles operations on an individual managed drive.
 func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -91,10 +98,8 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		hash := fnv.New32a()
-		_, _ = hash.Write([]byte(drive))
-		lock := &s.drives[hash.Sum32()%uint32(len(s.drives))]
-		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		lock := &s.drives[driveLockIndex(drive, len(s.drives))]
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || action == "small-file" {
 			lock.RLock()
 			defer lock.RUnlock()
 		} else {
@@ -252,7 +257,7 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 			return err
 		}
 		return json.NewEncoder(w).Encode(writable)
-	case r.Method == http.MethodGet && (action == "patch-support" || action == "chunk-upload-support"):
+	case r.Method == http.MethodGet && (action == "patch-support" || action == "chunk-upload-support" || action == "small-file-support"):
 		return json.NewEncoder(w).Encode(writable)
 	case r.Method == http.MethodGet && action == "export":
 		return s.archive(w, ctx, drive, false)
@@ -274,6 +279,8 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 		return nil
 	}
 	switch {
+	case r.Method == http.MethodPut && action == "small-file":
+		return s.commitSmallFile(w, r, drive, member, key)
 	case action == "write-session":
 		if !writable {
 			return fs.ErrPermission
@@ -468,6 +475,22 @@ func (s *Server) publishWithReceipt(r *http.Request, drive, member, key string, 
 			return err
 		}
 	}
+	// Small-file requests hold a shared drive lock so cloud PUTs overlap.
+	// Serialize their namespace changes and recheck after the upload.
+	if r.PathValue("action") == "small-file" {
+		lock := &s.smallCommits[driveLockIndex(drive, len(s.smallCommits))]
+		lock.Lock()
+		defer lock.Unlock()
+		_, committed, err = s.writeBase(ctx, drive, member, key, base, id, false)
+		if err != nil || committed {
+			return err
+		}
+		if _, err := queries.ManagedPathCollision(ctx, drive, key+"/", key); err == nil {
+			return storage.ErrFileChanged
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
 	now := time.Now().UTC()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -497,7 +520,7 @@ func (s *Server) publishWithReceipt(r *http.Request, drive, member, key string, 
 		}
 	}
 	if id != "" {
-		if err := queries.InsertManagedCommit(ctx, drive, member, id, key, base); err != nil {
+		if err := queries.InsertManagedCommit(ctx, drive, member, id, key, base, next); err != nil {
 			return err
 		}
 	}

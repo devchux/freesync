@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +17,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blockblob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 )
 
 // AzureBlob stores block blobs in an existing container.
@@ -146,7 +146,7 @@ func (a *AzureBlob) CopyMove(ctx context.Context, source, sourceRevision, destin
 			}
 			authorization = "Bearer " + token.Token
 		}
-		block := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%-40s-%05d", id, len(blocks))))
+		block := patchBlockID(id, len(blocks))
 		_, err := target.StageBlockFromURL(ctx, block, from.URL(), &blockblob.StageBlockFromURLOptions{
 			CopySourceAuthorization: &authorization, SourceModifiedAccessConditions: sourceCondition,
 			Range: blob.HTTPRange{Offset: offset, Count: min(blockSize, size-offset)},
@@ -204,24 +204,59 @@ func (a *AzureBlob) List(ctx context.Context, prefix string) ([]Object, error) {
 		if page.Segment == nil {
 			continue
 		}
-		for _, blob := range page.Segment.BlobItems {
-			if blob == nil || blob.Name == nil {
-				return nil, errors.New("Azure Blob listing returned a blob without a name")
-			}
-			object := Object{Key: *blob.Name}
-			if blob.Properties != nil {
-				if blob.Properties.ResourceType != nil && *blob.Properties.ResourceType == "directory" {
-					object.Key = strings.TrimSuffix(object.Key, "/") + "/"
-				}
-				if blob.Properties.ContentLength != nil {
-					object.Size = *blob.Properties.ContentLength
-				}
-				if blob.Properties.LastModified != nil {
-					object.LastModified = *blob.Properties.LastModified
-				}
-			}
-			objects = append(objects, object)
+		objects, err = appendAzureObjects(objects, page.Segment.BlobItems)
+		if err != nil {
+			return nil, err
 		}
+	}
+	return objects, nil
+}
+
+// ListDirectory returns blobs and virtual directories immediately below prefix.
+func (a *AzureBlob) ListDirectory(ctx context.Context, prefix string) ([]Object, error) {
+	client := a.client.ServiceClient().NewContainerClient(a.container)
+	pages := client.NewListBlobsHierarchyPager("/", &container.ListBlobsHierarchyOptions{Prefix: &prefix})
+	var objects []Object
+	for pages.More() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list Azure directory with prefix %q: %w", prefix, err)
+		}
+		if page.Segment == nil {
+			continue
+		}
+		for _, child := range page.Segment.BlobPrefixes {
+			if child == nil || child.Name == nil {
+				return nil, errors.New("Azure Blob listing returned a prefix without a name")
+			}
+			objects = append(objects, Object{Key: *child.Name})
+		}
+		objects, err = appendAzureObjects(objects, page.Segment.BlobItems)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return objects, nil
+}
+
+func appendAzureObjects(objects []Object, blobs []*container.BlobItem) ([]Object, error) {
+	for _, blob := range blobs {
+		if blob == nil || blob.Name == nil {
+			return nil, errors.New("Azure Blob listing returned a blob without a name")
+		}
+		object := Object{Key: *blob.Name}
+		if blob.Properties != nil {
+			if blob.Properties.ResourceType != nil && *blob.Properties.ResourceType == "directory" {
+				object.Key = strings.TrimSuffix(object.Key, "/") + "/"
+			}
+			if blob.Properties.ContentLength != nil {
+				object.Size = *blob.Properties.ContentLength
+			}
+			if blob.Properties.LastModified != nil {
+				object.LastModified = *blob.Properties.LastModified
+			}
+		}
+		objects = append(objects, object)
 	}
 	return objects, nil
 }

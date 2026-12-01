@@ -126,7 +126,7 @@ Direct writable mounts can move files and folders within supported S3 and Azure 
 
 For a custom S3 endpoint, set `conditionalCopyMoves` to `true` in the S3 section of `storage.json` only if the endpoint enforces source copy conditions, destination conditions on copy and multipart completion, and conditional deletion. Support for the S3 API alone does not establish these guarantees.
 
-S3 conditional saves use multipart uploads starting at 64 MiB. Configure an S3 lifecycle rule to abort incomplete multipart uploads left behind if a client exits before it can clean up. [S3 upload limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/upload-objects.html)
+S3 conditional saves use up to four concurrent parts for uploads starting at 64 MiB. Small edits to existing S3 and Azure block blobs can copy unchanged ranges at the provider and publish against the original revision. Configure an S3 lifecycle rule to abort incomplete multipart uploads left behind if a client exits before it can clean up. [S3 upload limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/upload-objects.html)
 
 ## Mount cache, refresh, and upload status
 
@@ -138,7 +138,7 @@ freesync drive mount --data-ttl 30s --metadata-ttl 10s
 
 For Cloudinary, add `--cloudinary-fallback-bytes 268435456` to allow a full download when the provider ignores a range request. The mount stores one complete asset revision at a time in a private temporary directory, bounded by the specified byte limit. The fallback is disabled by default. A normal unmount removes the temporary files.
 
-Both flags default to `0`, which disables reuse in the FreeSync cache. The data cache holds recently requested byte ranges up to 256 KiB each. The metadata cache holds directory listings and file metadata. These settings also work with `--write`.
+The in-memory data cache defaults to 30 seconds and the directory and file metadata cache defaults to 5 seconds. Mounts also keep up to 512 MiB of revisioned file blocks and an expiring metadata catalog in a private SQLite cache per connection. Sequential reads prefetch the next block and large reads fetch up to four ranges concurrently. Pass `--disk-cache=false` to disable persistence. Pass `--data-ttl 0 --metadata-ttl 0 --disk-cache=false` to disable the read caches. These settings also work with `--write`.
 
 In the terminal running the mount, type `refresh` and press Enter to clear both caches. Refresh or reopen the directory in your file manager to fetch the current listing. Reopen an already open file to read a new remote revision.
 
@@ -168,7 +168,7 @@ Email addresses identify accounts on this server. The server does not send email
 
 Writable managed mounts can create and remove empty directories and rename directory trees to unused paths. A rename moves current files in a single metadata transaction. Retained versions stay at their original paths.
 
-The mount reports pending, committed, and conflicted saves in its terminal. If two users edit the same revision, the first commit becomes the current file and FreeSync prints the location of the other user's staged copy. Copy that staged file before resolving the conflict. The server checks revisions with file history off.
+The mount reports pending, committed, and conflicted saves in its terminal. If two users edit the same revision, the first commit becomes the current file and FreeSync prints the location of the other user's staged copy. Copy that staged file before resolving the conflict. The server checks revisions inside the publication transaction with file history off. Separate drives can publish concurrently.
 
 ### Browser API
 
@@ -184,7 +184,7 @@ History starts off for every managed drive. Owners can enable it with `PUT /driv
 - Accepted members can call `GET /drives/{drive}/versions?path=report.txt` for retained revisions, newest first. Deleted paths can still have retained revisions.
 - Members with write access can call `POST /drives/{drive}/restore?path=report.txt&version=RETAINED&revision=CURRENT`. Pass the current revision to avoid overwriting a concurrent edit, or omit `revision` to restore a deleted path. A successful restore creates a new revision. A stale current revision returns HTTP 409.
 
-FreeSync expires old versions in the background and retries failed storage deletions. Managed backups include the history settings and retained contents. Member exports contain current files.
+FreeSync expires old versions in the background and retries failed storage deletions. It reuses a reference index for unchanged chunk manifests and sweeps unreferenced chunks in hash partitions. Managed backups include the history settings and retained contents. Member exports contain current files.
 
 ### Export and recovery
 

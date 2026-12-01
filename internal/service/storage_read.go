@@ -27,6 +27,14 @@ func (s *Storage) ReadDir(ctx context.Context, directory string) ([]DriveEntry, 
 	if prefix != "" {
 		prefix += "/"
 	}
+	switch backend := s.backend.(type) {
+	case *storage.S3:
+		objects, err := backend.ListDirectory(ctx, prefix)
+		return DriveEntries(prefix, objects), err
+	case *storage.AzureBlob:
+		objects, err := backend.ListDirectory(ctx, prefix)
+		return DriveEntries(prefix, objects), err
+	}
 	objects, err := s.List(ctx, prefix)
 	if err != nil {
 		return nil, err

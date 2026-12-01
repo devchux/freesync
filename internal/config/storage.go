@@ -29,6 +29,22 @@ func StorageQueuePath(configDir string, cfg service.StorageConfig) string {
 	return filepath.Join(configDir, "writes", fmt.Sprintf("%x", sha256.Sum256([]byte(identity))))
 }
 
+// StorageCachePath scopes cached reads to the configured provider connection.
+func StorageCachePath(configDir string, cfg service.StorageConfig) string {
+	identity := StorageQueuePath("", cfg)
+	switch cfg.Provider {
+	case service.StorageS3:
+		identity += "\x00" + cfg.S3.Region + "\x00" + cfg.S3.AccessKeyID + "\x00" + cfg.S3.CredentialRef + "\x00" + os.Getenv("AWS_PROFILE")
+	case service.StorageSFTP:
+		identity += "\x00" + cfg.SFTP.Address + "\x00" + cfg.SFTP.User + "\x00" + cfg.SFTP.Root
+	case service.StorageCloudinary:
+		if cfg.Cloudinary != nil {
+			identity += "\x00" + cfg.Cloudinary.CloudName + "\x00" + cfg.Cloudinary.APIKey
+		}
+	}
+	return filepath.Join(configDir, "read-cache", fmt.Sprintf("%x.sqlite", sha256.Sum256([]byte(identity))))
+}
+
 // ManagedQueuePath identifies the write queue shared by CLI and web mounts.
 func ManagedQueuePath(configDir, endpoint, name, accountID string) string {
 	identity := sha256.Sum256([]byte(endpoint + "\x00" + name + "\x00" + accountID))

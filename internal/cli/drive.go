@@ -95,8 +95,9 @@ func runDriveMount(args []string) error {
 	cfg.bind(flags, "")
 	writable := flags.Bool("write", false, "enable queued writes where supported")
 	fallback := flags.Int64("cloudinary-fallback-bytes", 0, "maximum bytes for Cloudinary full-download fallback")
-	flags.DurationVar(&caches.DataTTL, "data-ttl", 0, "file data cache lifetime")
-	flags.DurationVar(&caches.MetadataTTL, "metadata-ttl", 0, "directory listing and file metadata cache lifetime")
+	diskCache := flags.Bool("disk-cache", true, "persist revisioned file data and mount metadata")
+	flags.DurationVar(&caches.DataTTL, "data-ttl", 30*time.Second, "file data cache lifetime")
+	flags.DurationVar(&caches.MetadataTTL, "metadata-ttl", 5*time.Second, "directory listing and file metadata cache lifetime")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -165,6 +166,7 @@ func runDriveMount(args []string) error {
 		}
 		remote = store
 		spool = config.StorageQueuePath(configDir, provider.StorageConfig)
+		caches.DiskPath = config.StorageCachePath(configDir, provider.StorageConfig)
 	case "managed":
 		if *fallback > 0 {
 			return errors.New("Cloudinary fallback requires a direct drive")
@@ -176,6 +178,7 @@ func runDriveMount(args []string) error {
 		remote = client
 		spool = config.ManagedQueuePath(configDir, cfg.Server, cfg.Drive, accountID)
 		sqliteQueue = filepath.Join(spool, "queue.sqlite")
+		caches.DiskPath = filepath.Join(spool, "read-cache.sqlite")
 	default:
 		return fmt.Errorf("unknown drive backend %q", cfg.Backend)
 	}
@@ -189,6 +192,9 @@ func runDriveMount(args []string) error {
 			db.Address = sqliteQueue
 		}
 		writes = &drive.WriteConfig{SpoolDir: spool, Database: db}
+	}
+	if !*diskCache {
+		caches.DiskPath = ""
 	}
 	return drive.Mount(remote, writes, caches)
 }

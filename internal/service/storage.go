@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"strings"
@@ -80,7 +81,13 @@ type conditionalWriter interface {
 // Storage manages objects through one configured provider.
 type Storage struct {
 	backend storageBackend
-	mu      sync.Mutex
+	locks   [64]sync.Mutex
+}
+
+func (s *Storage) keyLock(key string) *sync.Mutex {
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(key))
+	return &s.locks[hash.Sum32()%uint32(len(s.locks))]
 }
 
 // NewStorage initializes the chosen provider.
@@ -137,8 +144,9 @@ func (s *Storage) write(ctx context.Context, key string, body io.ReadSeeker, rep
 	if body == nil {
 		return errors.New("storage object body is required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	lock := s.keyLock(key)
+	lock.Lock()
+	defer lock.Unlock()
 
 	if err := ctx.Err(); err != nil {
 		return err
@@ -209,8 +217,9 @@ func (s *Storage) Delete(ctx context.Context, key string) error {
 	if strings.TrimSpace(key) == "" {
 		return errors.New("storage key is required")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	lock := s.keyLock(key)
+	lock.Lock()
+	defer lock.Unlock()
 
 	if err := ctx.Err(); err != nil {
 		return err

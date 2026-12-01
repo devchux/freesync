@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"log"
@@ -36,6 +37,10 @@ type Server struct {
 	DatabaseType string
 	Contents     Contents
 	mu           sync.RWMutex
+	drives       [64]sync.RWMutex
+	chunkSweep   chunkSweep
+	reclaimMu    sync.Mutex
+	reservations map[string]struct{}
 	authMu       sync.Mutex
 	authWindow   time.Time
 	authAttempts int
@@ -73,12 +78,23 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if r.Method == http.MethodGet {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
-	} else {
+	// Global operations (accounts, import and reclamation) exclude drive requests.
+	if action == "backup" {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+	} else {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		hash := fnv.New32a()
+		_, _ = hash.Write([]byte(drive))
+		lock := &s.drives[hash.Sum32()%uint32(len(s.drives))]
+		if r.Method == http.MethodGet {
+			lock.RLock()
+			defer lock.RUnlock()
+		} else {
+			lock.Lock()
+			defer lock.Unlock()
+		}
 	}
 	if action == "backup" {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -229,6 +245,12 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 		return json.NewEncoder(w).Encode(writable)
 	case r.Method == http.MethodGet && action == "export":
 		return s.archive(w, ctx, drive, false)
+	case r.Method == http.MethodGet && action == "list-directory":
+		page, err := s.directoryPage(ctx, drive, r.URL.Query().Get("prefix"), r.URL.Query().Get("after"))
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(w).Encode(page)
 	case r.Method == http.MethodGet && action == "list":
 		objects, err := s.list(ctx, drive, r.URL.Query().Get("prefix"))
 		if err != nil {
@@ -346,9 +368,16 @@ func (s *Server) publish(r *http.Request, drive, member, key string, write func(
 	}
 	revision := current.Revision
 	queries := s.queries()
-	var next string
+	var next, reserved string
 	var size int64
-	defer s.reclaim(ctx)
+	defer func() {
+		if reserved != "" {
+			s.reclaimMu.Lock()
+			delete(s.reservations, reserved)
+			s.reclaimMu.Unlock()
+		}
+		s.reclaim(ctx)
+	}()
 	if !deleting {
 		_, err := queries.ManagedPathCollision(ctx, drive, key+"/", key)
 		if err == nil {
@@ -362,7 +391,17 @@ func (s *Server) publish(r *http.Request, drive, member, key string, write func(
 			if chunked {
 				revision = chunkRevisionPrefix + revision
 			}
-			return revision, queries.InsertManagedReclaim(ctx, revision)
+			s.reclaimMu.Lock()
+			defer s.reclaimMu.Unlock()
+			if err := queries.InsertManagedReclaim(ctx, revision); err != nil {
+				return "", err
+			}
+			if s.reservations == nil {
+				s.reservations = make(map[string]struct{})
+			}
+			s.reservations[revision] = struct{}{}
+			reserved = revision
+			return revision, nil
 		})
 		if err != nil {
 			return err
@@ -376,7 +415,10 @@ func (s *Server) publish(r *http.Request, drive, member, key string, write func(
 	defer tx.Rollback()
 	queries = database.NewManagedQueries(tx, s.DatabaseType)
 	if deleting {
-		if err := queries.DeleteManagedFile(ctx, drive, key); err != nil {
+		if err := queries.ReplaceManagedRevision(ctx, drive, key, revision, "", 0, 0); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return storage.ErrFileChanged
+			}
 			return err
 		}
 	} else {
@@ -384,7 +426,10 @@ func (s *Server) publish(r *http.Request, drive, member, key string, write func(
 		if revision == "" {
 			err = queries.InsertManagedFile(ctx, drive, key, next, size, modified)
 		} else {
-			err = queries.UpdateManagedFile(ctx, next, size, modified, drive, key)
+			err = queries.ReplaceManagedRevision(ctx, drive, key, revision, next, size, modified)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return storage.ErrFileChanged
 		}
 		if err != nil {
 			return err

@@ -223,7 +223,7 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 		}
 	}
 	handedOff = true
-	d.launchMount(mountCtx, store, writes, input.ConnectionID)
+	d.launchMount(mountCtx, store, writes, input.ConnectionID, config.StorageCachePath(configDir, cfg.StorageConfig))
 	w.WriteHeader(http.StatusAccepted)
 }
 
@@ -255,13 +255,13 @@ func (d *dashboardStorage) stopMount(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func (d *dashboardStorage) launchMount(ctx context.Context, store drive.MountStorage, writes *drive.WriteConfig, id string) {
+func (d *dashboardStorage) launchMount(ctx context.Context, store drive.MountStorage, writes *drive.WriteConfig, id, cachePath string) {
 	go func() {
 		if ctx.Err() != nil {
 			d.finishMount("idle")
 			return
 		}
-		err := d.mountDrive(ctx, store, writes, cache.Config{}, func(location string) {
+		err := d.mountDrive(ctx, store, writes, cache.Config{DiskPath: cachePath, DataTTL: 30 * time.Second, MetadataTTL: 5 * time.Second}, func(location string) {
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			if d.status.State == "starting" {

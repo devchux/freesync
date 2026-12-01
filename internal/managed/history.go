@@ -251,12 +251,14 @@ func (s *Server) sweepHistory(ctx context.Context) error {
 	return tx.Commit()
 }
 
-// The queue only contains unattached uploads or revisions whose references were removed
-// atomically. Hold the server write lock across both the reference change and reclamation.
+// The queue contains unattached uploads and revisions whose references were
+// removed atomically. Active publications retain their reservation until they finish.
 func (s *Server) reclaim(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	s.reclaimMu.Lock()
+	defer s.reclaimMu.Unlock()
 	q := s.queries()
 	rows, err := q.AllManagedReclaims(ctx)
 	if err != nil {
@@ -266,6 +268,9 @@ func (s *Server) reclaim(ctx context.Context) {
 	for _, revision := range rows {
 		if ctx.Err() != nil {
 			return
+		}
+		if _, active := s.reservations[revision]; active {
+			continue
 		}
 		err := s.Contents.Delete(ctx, objectPrefix+revision)
 		if err == nil || errors.Is(err, fs.ErrNotExist) {

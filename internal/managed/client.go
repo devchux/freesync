@@ -188,9 +188,30 @@ func (c *Client) ReadDir(ctx context.Context, dir string) ([]service.DriveEntry,
 	if prefix != "" {
 		prefix += "/"
 	}
-	err := c.get(ctx, "list", url.Values{"prefix": {prefix}}, &objects)
-	if err != nil {
-		return nil, err
+	params := url.Values{"prefix": {prefix}}
+	var after string
+	for {
+		var page directoryPage
+		err := c.get(ctx, "list-directory", params, &page)
+		if after == "" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrInvalid) || errors.Is(err, ErrSessionExpired)) {
+			// Earlier servers only implement recursive list.
+			if err := c.get(ctx, "list", params, &objects); err != nil {
+				return nil, err
+			}
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		objects = append(objects, page.Objects...)
+		if page.Next == "" {
+			break
+		}
+		if page.Next <= after {
+			return nil, fmt.Errorf("managed directory pagination did not advance")
+		}
+		after = page.Next
+		params.Set("after", after)
 	}
 	return service.DriveEntries(prefix, objects), nil
 }

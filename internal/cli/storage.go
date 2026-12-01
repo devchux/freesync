@@ -3,7 +3,6 @@ package cli
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -17,18 +16,13 @@ import (
 	"golang.org/x/term"
 )
 
-func configureProvider(setup bool) error {
+func configureProvider() error {
 	settingsFile, err := config.SettingsPath()
 	if err != nil {
 		return err
 	}
 	path := filepath.Join(filepath.Dir(settingsFile), "storage.json")
-	var cfg config.StorageSettings
-	if setup {
-		cfg, err = promptStorage()
-	} else {
-		cfg, err = config.LoadStorageSettings(path)
-	}
+	cfg, err := promptStorage()
 	if err != nil {
 		return err
 	}
@@ -43,19 +37,17 @@ func configureProvider(setup bool) error {
 	if err != nil {
 		return err
 	}
-	objects, err := store.List(ctx, "")
+	entries, err := store.ReadDir(ctx, "")
 	if err != nil {
 		return fmt.Errorf("verify storage access: %w", err)
 	}
-	if !setup {
-		return json.NewEncoder(os.Stdout).Encode(objects)
-	}
+
 	if err := cfg.SaveWithStorageCredentials(func(saved config.StorageSettings) error {
 		return config.WriteSettings(path, saved)
 	}); err != nil {
 		return fmt.Errorf("save storage settings: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "Connected to %s. Found %d objects. Run freesync drive list to view them.\n", cfg.Provider, len(objects))
+	fmt.Fprintf(os.Stderr, "Connected to %s. Found %d entries at the root. Run freesync drive list to view them.\n", cfg.Provider, len(entries))
 	return nil
 }
 

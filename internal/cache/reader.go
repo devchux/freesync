@@ -1,4 +1,4 @@
-package drive
+package cache
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/storage"
 	"golang.org/x/sync/errgroup"
 )
@@ -20,16 +19,28 @@ type rangeKey struct {
 	offset int64
 }
 
-type cachedReader struct {
-	store    rangeReader
-	disk     *cache.Disk
-	memory   *cache.Cache[rangeKey, []byte]
+type RangeSource interface {
+	ReadRange(context.Context, storage.FileInfo, int64, []byte) (int, error)
+}
+
+type Reader struct {
+	store    RangeSource
+	disk     *Disk
+	memory   *Cache[rangeKey, []byte]
 	slots    chan struct{}
 	prefetch chan struct{}
 	lifetime context.Context
 }
 
-func (r *cachedReader) block(ctx context.Context, file storage.FileInfo, offset int64) ([]byte, error) {
+func NewReader(ctx context.Context, store RangeSource, disk *Disk, ttl time.Duration) *Reader {
+	return &Reader{lifetime: ctx, store: store, disk: disk, memory: New[rangeKey, []byte](ttl, 32), slots: make(chan struct{}, 4), prefetch: make(chan struct{}, 1)}
+}
+
+func (r *Reader) Clear() {
+	r.memory.Clear()
+}
+
+func (r *Reader) block(ctx context.Context, file storage.FileInfo, offset int64) ([]byte, error) {
 	key := rangeKey{file: file, offset: offset}
 	return r.memory.Load(key, func() ([]byte, error) {
 		length := min(file.Size-offset, readBlockSize)
@@ -60,13 +71,13 @@ func (r *cachedReader) block(ctx context.Context, file storage.FileInfo, offset 
 	})
 }
 
-type readPattern struct {
+type ReadPattern struct {
 	mu         sync.Mutex
 	end        int64
 	sequential bool
 }
 
-func (r *cachedReader) read(ctx context.Context, file storage.FileInfo, pattern *readPattern, offset int64, buffer []byte) (int, error) {
+func (r *Reader) Read(ctx context.Context, file storage.FileInfo, pattern *ReadPattern, offset int64, buffer []byte) (int, error) {
 	if file.Revision == "" || (r.disk == nil && !r.memory.Enabled()) || offset < 0 {
 		return r.store.ReadRange(ctx, file, offset, buffer)
 	}

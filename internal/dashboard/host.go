@@ -206,7 +206,7 @@ func (h *localHost) enable(ctx context.Context, settings hostSettings, persist b
 	defer cancel()
 	contents, err := settings.storage(ctx, h.dir)
 	if err == nil {
-		_, err = contents.List(ctx, "")
+		_, err = contents.ReadDir(ctx, "")
 	}
 	if err != nil {
 		return &hostFailure{http.StatusUnprocessableEntity, "Couldn’t access storage. Check the storage connection and enter the SSH key passphrase if required."}

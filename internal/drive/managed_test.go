@@ -231,6 +231,11 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Name != "notes.txt" {
 		t.Fatalf("nested listing: %+v, %v", entries, err)
 	}
+	download := request(reader, http.MethodGet, "download", url.Values{"path": {nested}})
+	if data, err := io.ReadAll(download); err != nil || string(data) != "nested" {
+		t.Fatalf("read-only download = %q, %v", data, err)
+	}
+
 	for _, collision := range []string{"résumé", nested + "/child.txt"} {
 		if err := alice.CommitWrite(ctx, collision, "", "collision", false, strings.NewReader("denied")); !errors.Is(err, storage.ErrFileChanged) {
 			t.Fatalf("file/directory collision at %q: %v", collision, err)

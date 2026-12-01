@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devchux/freesync/internal/database"
+	"github.com/devchux/freesync/internal/storage"
 )
 
 type historyPolicy struct {
@@ -200,12 +201,23 @@ func (s *Server) restoreVersion(r *http.Request, drive, member, key string) erro
 }
 
 func (s *Server) copyRevision(ctx context.Context, dst io.Writer, revision string, size int64) error {
-	reader, err := revisionReader(ctx, s.Contents, revision)
-	if err != nil {
-		return err
+	file := storage.FileInfo{Object: storage.Object{Size: size}, Revision: revision}
+	buffer := make([]byte, min(size, 4<<20))
+	for offset := int64(0); offset < size; {
+		block := buffer[:min(int64(len(buffer)), size-offset)]
+		if err := s.read(ctx, file, offset, block); err != nil {
+			return err
+		}
+		n, err := dst.Write(block)
+		if err != nil {
+			return err
+		}
+		if n != len(block) {
+			return io.ErrShortWrite
+		}
+		offset += int64(n)
 	}
-	_, err = io.CopyBuffer(dst, io.NewSectionReader(reader, 0, size), make([]byte, 1<<20))
-	return err
+	return nil
 }
 
 // MaintainHistory expires versions and retries storage deletions while the server is running.

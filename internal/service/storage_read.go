@@ -90,6 +90,12 @@ func (s *Storage) ReadRange(ctx context.Context, file storage.FileInfo, offset i
 	return s.backend.ReadRange(ctx, file, offset, buffer)
 }
 
+// RangeDownloads reports whether ordinary downloads can rely on byte ranges.
+func (s *Storage) RangeDownloads() bool {
+	_, cloudinary := s.backend.(*storage.Cloudinary)
+	return !cloudinary
+}
+
 func (s *Storage) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	if backend, ok := s.backend.(interface {
 		Get(context.Context, string) (io.ReadCloser, error)

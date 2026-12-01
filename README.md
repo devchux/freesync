@@ -94,7 +94,7 @@ Run `make setup` or `./freesync drive setup` and choose a provider. Use an exist
 | `sftp` | Server address including its port, SSH username, absolute remote directory, and a local private-key path. FreeSync defaults to `~/.ssh/known_hosts` for host verification. |
 | `cloudinary` | Cloud name, API key, and API secret. The terminal hides the secret during entry. FreeSync saves it in the local, unencrypted `storage.json` settings file, which it creates with owner-only permissions on Unix. |
 
-Setup verifies that it can list objects before saving. Run `./freesync drive list` to list remote files or rerun setup to switch providers.
+Setup verifies that it can list the root before saving. Run `freesync drive list` to list the configured drive, `freesync drive list --folder documents` to list one folder, or add `--recursive` to include descendants. Direct and managed listings fetch fresh metadata by default. Pass `--metadata-ttl 5s` to reuse a recent listing from the local catalog.
 
 ## Mount and eject the drive on macOS
 

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/devchux/freesync/internal/cache"
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/service"
 )
 
@@ -30,8 +32,13 @@ func (d *dashboardStorage) browse(w http.ResponseWriter, r *http.Request) {
 		store, err = service.NewStorage(ctx, cfg.StorageConfig)
 		if err == nil {
 			var entries []service.DriveEntry
+			checked := time.Now()
 			entries, err = store.ReadDir(ctx, input.Folder)
 			if err == nil {
+				if disk, err := cache.OpenDisk(config.StorageCachePath(d.dir, cfg.StorageConfig)); err == nil {
+					disk.PutMetadata(ctx, "dir:"+input.Folder, checked, entries)
+					disk.Close()
+				}
 				type entry struct {
 					Name      string `json:"name"`
 					Directory bool   `json:"directory"`

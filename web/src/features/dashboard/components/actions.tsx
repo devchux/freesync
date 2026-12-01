@@ -5,9 +5,11 @@ import { driveURL, localMountURL } from "@/utils/urls";
 import { updateDrive } from "../api/drives";
 import type { Row } from "../types";
 import { DriveAccess } from "./access";
+import { ManagedFiles } from "./managed-files";
 
 export function DriveActions({ drive, onChanged }: { drive: Row; onChanged: () => void }) {
   const [pending, setPending] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
 
   async function accept() {
     setPending(true);
@@ -30,6 +32,10 @@ export function DriveActions({ drive, onChanged }: { drive: Row; onChanged: () =
 
   return (
     <div className="grid gap-2">
+      <Button variant="outline" className="justify-self-start" aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>
+        {browsing ? "Hide files" : "Browse files"}
+      </Button>
+      {browsing && <ManagedFiles drive={drive.name} />}
       <a href={localMountURL(window.location.origin, drive.name)} className="underline underline-offset-4">Mount on this computer</a>
       <a href={driveURL(drive.name, "export")} download={`${drive.name}.tar`} className="underline underline-offset-4">Export files</a>
       {drive.owner && <DriveAccess drive={drive.name} />}

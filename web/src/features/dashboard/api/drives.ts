@@ -58,3 +58,14 @@ export async function revokeInviteLink(drive: string, email: string) {
 export async function claimInviteLink(drive: string, token: string) {
   await api.post(driveURL(drive, "claim-invite"), { token });
 }
+
+type ManagedDirectoryPage = { Objects: { Key: string; Size: number }[]; Next: string };
+
+export async function loadManagedDirectory(drive: string, folder: string, after: string, signal: AbortSignal) {
+  const prefix = folder ? `${folder}/` : "";
+  const { data } = await api.get<ManagedDirectoryPage>(driveURL(drive, "list-directory"), {
+    params: { prefix, after },
+    signal,
+  });
+  return data;
+}

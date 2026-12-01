@@ -13,14 +13,17 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/chunks"
 	"github.com/devchux/freesync/internal/database"
 	"github.com/devchux/freesync/internal/storage"
@@ -45,6 +48,9 @@ type Server struct {
 	authWindow   time.Time
 	authAttempts int
 	mounts       mountGrants
+	readsOnce    sync.Once
+	reads        *cache.Reader
+	manifests    *cache.Cache[string, chunks.Manifest]
 }
 
 func secret() string { return rand.Text() + rand.Text() }
@@ -88,7 +94,7 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 		hash := fnv.New32a()
 		_, _ = hash.Write([]byte(drive))
 		lock := &s.drives[hash.Sum32()%uint32(len(s.drives))]
-		if r.Method == http.MethodGet {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			lock.RLock()
 			defer lock.RUnlock()
 		} else {
@@ -181,7 +187,7 @@ func (s *Server) HandleDrive(w http.ResponseWriter, r *http.Request) {
 		writable = grant.Writable != 0
 	}
 	writable = writable && canWrite
-	if r.Method != http.MethodGet && !writable {
+	if r.Method != http.MethodGet && !(r.Method == http.MethodHead && action == "download") && !writable {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -273,6 +279,20 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 			return err
 		}
 		return json.NewEncoder(w).Encode(file)
+	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && action == "download":
+		file, err := s.stat(ctx, drive, key)
+		if err != nil {
+			return err
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(key)}))
+		w.Header().Set("Content-Length", strconv.FormatInt(file.Size, 10))
+		if r.Method == http.MethodGet {
+			if err := s.copyRevision(ctx, w, file.Revision, file.Size); err != nil {
+				panic(http.ErrAbortHandler)
+			}
+		}
+		return nil
 	case r.Method == http.MethodGet && action == "read":
 		file, err := s.stat(ctx, drive, key)
 		if err != nil {
@@ -288,7 +308,7 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 			return nil
 		}
 		buffer := make([]byte, size)
-		if err := s.read(ctx, file.Revision, offset, buffer); err != nil {
+		if err := s.read(ctx, file, offset, buffer); err != nil {
 			return err
 		}
 		_, err = w.Write(buffer)
@@ -313,13 +333,40 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 	}
 }
 
-func (s *Server) read(ctx context.Context, revision string, offset int64, buffer []byte) error {
-	reader, err := revisionReader(ctx, s.Contents, revision)
-	if err != nil {
-		return err
+func (s *Server) read(ctx context.Context, file storage.FileInfo, offset int64, buffer []byte) error {
+	s.readsOnce.Do(func() {
+		s.manifests = cache.New[string, chunks.Manifest](time.Minute, 8)
+		s.reads = cache.NewReader(context.Background(), revisionRanges{s}, nil, 30*time.Second)
+	})
+	// A revision remains the same when renamed or retired into history.
+	file = storage.FileInfo{Object: storage.Object{Size: file.Size}, Revision: file.Revision}
+	n, err := s.reads.Read(ctx, file, new(cache.ReadPattern), offset, buffer)
+	if err == nil && n != len(buffer) {
+		err = io.ErrUnexpectedEOF
 	}
-	_, err = reader.ReadAt(buffer, offset)
 	return err
+}
+
+type revisionRanges struct{ server *Server }
+
+func (r revisionRanges) ReadRange(ctx context.Context, file storage.FileInfo, offset int64, buffer []byte) (int, error) {
+	s := r.server
+	if !strings.HasPrefix(file.Revision, chunkRevisionPrefix) {
+		err := readObject(ctx, s.Contents, objectPrefix+file.Revision, offset, buffer)
+		if err != nil {
+			return 0, err
+		}
+		return len(buffer), nil
+	}
+	manifest, err := s.manifests.Load(file.Revision, func() (chunks.Manifest, error) {
+		return loadManifest(ctx, s.Contents, file.Revision)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return manifest.ReadAt(buffer, offset, func(chunk chunks.Chunk, within int64, data []byte) error {
+		return readObject(ctx, s.Contents, chunkKey(chunk), within, data)
+	})
 }
 
 func (s *Server) commit(r *http.Request, drive, member, key string, writeBody func(io.Writer) (int64, error)) error {

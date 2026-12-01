@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/devchux/freesync/internal/drive"
 	"github.com/devchux/freesync/internal/managed"
 	"github.com/devchux/freesync/internal/service"
+	"github.com/devchux/freesync/internal/storage"
 )
 
 const driveUsage = "Usage: freesync drive [setup | mount | list | serve | signup | create | invite | accept | revoke | export | backup | backup-token | restore] [flags]"
@@ -46,10 +48,7 @@ func runDrive(args []string) error {
 	case "mount":
 		return runDriveMount(args[1:])
 	case "list":
-		if len(args) != 1 {
-			return errors.New("Usage: freesync drive list")
-		}
-		return configureProvider(false)
+		return runDriveList(args[1:])
 	case "serve", "signup", "create", "invite", "accept", "revoke", "export", "backup", "backup-token", "restore":
 		return runManagedDrive(args[0], args[1:])
 	case "setup":
@@ -71,7 +70,7 @@ func runDrive(args []string) error {
 		}
 		switch cfg.Backend {
 		case "direct":
-			if err := configureProvider(true); err != nil {
+			if err := configureProvider(); err != nil {
 				return err
 			}
 			cfg = driveConnection{Backend: "direct"}
@@ -86,6 +85,134 @@ func runDrive(args []string) error {
 	default:
 		return errors.New(driveUsage)
 	}
+}
+
+func (cfg *driveConnection) load(configDir string, flags *flag.FlagSet) error {
+	if cfg.Backend == "" {
+		data, err := os.ReadFile(filepath.Join(configDir, "drive.json"))
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			cfg.Backend = "direct"
+		case err != nil:
+			return err
+		default:
+			saved := *cfg
+			if err := json.Unmarshal(data, &saved); err != nil {
+				return fmt.Errorf("load drive configuration: %w", err)
+			}
+			// Explicit connection flags take precedence over saved values.
+			flags.Visit(func(f *flag.Flag) {
+				switch f.Name {
+				case "server":
+					saved.Server = cfg.Server
+				case "drive":
+					saved.Drive = cfg.Drive
+				case "email":
+					saved.Email = cfg.Email
+				}
+			})
+			*cfg = saved
+		}
+	}
+	return nil
+}
+
+func runDriveList(args []string) error {
+	var cfg driveConnection
+	flags := flag.NewFlagSet("drive list", flag.ContinueOnError)
+	cfg.bind(flags, "")
+	folder := flags.String("folder", "", "directory to list")
+	recursive := flags.Bool("recursive", false, "list all descendants")
+	metadataTTL := flags.Duration("metadata-ttl", 0, "maximum age of a cached directory listing")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 || *metadataTTL < 0 || (*folder != "" && (!fs.ValidPath(*folder) || *folder == ".")) {
+		return errors.New("drive list requires a valid folder and no positional arguments")
+	}
+	settings, err := config.SettingsPath()
+	if err != nil {
+		return err
+	}
+	configDir := filepath.Dir(settings)
+	if err := cfg.load(configDir, flags); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var cachePath string
+	var remote interface {
+		ReadDir(context.Context, string) ([]service.DriveEntry, error)
+		List(context.Context, string) ([]storage.Object, error)
+	}
+	switch cfg.Backend {
+	case "direct":
+		settings, err := config.LoadStorageSettings(filepath.Join(configDir, "storage.json"))
+		if err != nil {
+			return err
+		}
+		settings, err = config.LoadStorageCredentials(settings)
+		if err != nil {
+			return err
+		}
+		cachePath = config.StorageCachePath(configDir, settings.StorageConfig)
+		remote, err = service.NewStorage(ctx, settings.StorageConfig)
+		if err != nil {
+			return err
+		}
+	case "managed":
+		client, accountID, err := cfg.connectManaged()
+		if err != nil {
+			return err
+		}
+		remote = client
+		cachePath = filepath.Join(config.ManagedQueuePath(configDir, cfg.Server, cfg.Drive, accountID), "read-cache.sqlite")
+	default:
+		return fmt.Errorf("unknown drive backend %q", cfg.Backend)
+	}
+	if *recursive {
+		prefix := *folder
+		if prefix != "" {
+			prefix += "/"
+		}
+		objects, err := remote.List(ctx, prefix)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(objects)
+	}
+	disk, _ := cache.OpenDisk(cachePath)
+	if disk != nil {
+		defer disk.Close()
+	}
+	var entries []service.DriveEntry
+	key := "dir:" + *folder
+	if disk == nil || *metadataTTL == 0 || !disk.Metadata(ctx, key, *metadataTTL, &entries) {
+		checked := time.Now()
+		entries, err = remote.ReadDir(ctx, *folder)
+		if err != nil {
+			return err
+		}
+		if disk != nil {
+			disk.PutMetadata(ctx, key, checked, entries)
+		}
+	}
+	objects := make([]storage.Object, 0, len(entries))
+	for _, entry := range entries {
+		object := entry.File
+		object.Key = entry.Name
+		if *folder != "" {
+			object.Key = *folder + "/" + object.Key
+		}
+		if entry.Directory {
+			object = storage.Object{Key: object.Key + "/"}
+		}
+		objects = append(objects, object)
+	}
+	return json.NewEncoder(os.Stdout).Encode(objects)
 }
 
 func runDriveMount(args []string) error {
@@ -112,31 +239,8 @@ func runDriveMount(args []string) error {
 		return err
 	}
 	configDir := filepath.Dir(path)
-	if cfg.Backend == "" {
-		data, err := os.ReadFile(filepath.Join(configDir, "drive.json"))
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			cfg.Backend = "direct"
-		case err != nil:
-			return err
-		default:
-			saved := cfg
-			if err := json.Unmarshal(data, &saved); err != nil {
-				return fmt.Errorf("load drive configuration: %w", err)
-			}
-			// Explicit connection flags take precedence over saved values.
-			flags.Visit(func(f *flag.Flag) {
-				switch f.Name {
-				case "server":
-					saved.Server = cfg.Server
-				case "drive":
-					saved.Drive = cfg.Drive
-				case "email":
-					saved.Email = cfg.Email
-				}
-			})
-			cfg = saved
-		}
+	if err := cfg.load(configDir, flags); err != nil {
+		return err
 	}
 	var remote drive.MountStorage
 	var spool string

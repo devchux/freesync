@@ -15,6 +15,9 @@ import (
 type Disk struct{ db *sql.DB }
 
 func OpenDisk(path string) (*Disk, error) {
+	if path == "" {
+		return nil, os.ErrInvalid
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}

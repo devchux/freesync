@@ -1,4 +1,4 @@
-package drive
+package cache
 
 import (
 	"bytes"
@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/storage"
 )
 
@@ -22,8 +21,8 @@ func TestCachedReaderReadsRangesConcurrentlyAndSeparatesRevisions(t *testing.T) 
 	defer cancel()
 	var calls atomic.Int32
 	second := make(chan struct{})
-	r := cachedReader{
-		memory: cache.New[rangeKey, []byte](time.Minute, 4),
+	r := Reader{
+		memory: New[rangeKey, []byte](time.Minute, 4),
 		slots:  make(chan struct{}, 4), lifetime: ctx,
 		store: testRangeReader(func(ctx context.Context, file storage.FileInfo, offset int64, data []byte) (int, error) {
 			if calls.Add(1) == 2 {
@@ -41,16 +40,16 @@ func TestCachedReaderReadsRangesConcurrentlyAndSeparatesRevisions(t *testing.T) 
 		}),
 	}
 	file := storage.FileInfo{Object: storage.Object{Key: "file", Size: 2 * readBlockSize}, Revision: "1"}
-	var pattern readPattern
+	var pattern ReadPattern
 	data := make([]byte, 2)
-	if _, err := r.read(ctx, file, &pattern, readBlockSize-1, data); err != nil || !bytes.Equal(data, []byte("12")) {
+	if _, err := r.Read(ctx, file, &pattern, readBlockSize-1, data); err != nil || !bytes.Equal(data, []byte("12")) {
 		t.Fatalf("cross-block read = %q, %v", data, err)
 	}
-	if _, err := r.read(ctx, file, &pattern, 0, data); err != nil || !bytes.Equal(data, []byte("11")) || calls.Load() != 2 {
+	if _, err := r.Read(ctx, file, &pattern, 0, data); err != nil || !bytes.Equal(data, []byte("11")) || calls.Load() != 2 {
 		t.Fatalf("cached read = %q, %v with %d range calls", data, err, calls.Load())
 	}
 	file.Revision = "2"
-	if _, err := r.read(ctx, file, &pattern, 0, data); err != nil || !bytes.Equal(data, []byte("22")) || calls.Load() != 3 {
+	if _, err := r.Read(ctx, file, &pattern, 0, data); err != nil || !bytes.Equal(data, []byte("22")) || calls.Load() != 3 {
 		t.Fatalf("new revision read = %q, %v with %d range calls", data, err, calls.Load())
 	}
 }

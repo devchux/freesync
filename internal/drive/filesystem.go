@@ -38,8 +38,7 @@ type filesystem struct {
 	directories  *cache.Cache[string, []service.DriveEntry]
 	recentDirs   *cache.Cache[string, []service.DriveEntry]
 	metadata     *cache.Cache[string, storage.FileInfo]
-	data         *cache.Cache[rangeKey, []byte]
-	reader       *cachedReader
+	reader       *cache.Reader
 	disk         *cache.Disk
 	metadataTTL  time.Duration
 	catalogMu    sync.Mutex
@@ -58,7 +57,6 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 	files := &filesystem{store: store, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
 	files.directories = cache.New[string, []service.DriveEntry](cacheConfig.MetadataTTL, 64)
 	files.metadata = cache.New[string, storage.FileInfo](cacheConfig.MetadataTTL, 1024)
-	files.data = cache.New[rangeKey, []byte](cacheConfig.DataTTL, 32)
 	files.metadataTTL = cacheConfig.MetadataTTL
 	if cacheConfig.DiskPath != "" {
 		disk, err := cache.OpenDisk(cacheConfig.DiskPath)
@@ -71,7 +69,7 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 	}
 	lifetime, cancelReads := context.WithCancel(ctx)
 	defer cancelReads()
-	files.reader = &cachedReader{lifetime: lifetime, store: store, memory: files.data, disk: files.disk, slots: make(chan struct{}, 4), prefetch: make(chan struct{}, 1)}
+	files.reader = cache.NewReader(lifetime, store, files.disk, cacheConfig.DataTTL)
 
 	if runtime.GOOS == "windows" {
 		options += ",FileInfoTimeout=0,DirInfoTimeout=0"
@@ -154,8 +152,8 @@ func (f *filesystem) refresh() {
 	if f.metadata != nil {
 		f.metadata.Clear()
 	}
-	if f.data != nil {
-		f.data.Clear()
+	if f.reader != nil {
+		f.reader.Clear()
 	}
 }
 
@@ -577,7 +575,7 @@ func (f *filesystem) Read(_ string, buffer []byte, offset int64, handle uint64) 
 	var n int
 	var err error
 	if f.reader != nil {
-		n, err = f.reader.read(ctx, file.info, &file.pattern, offset, buffer)
+		n, err = f.reader.Read(ctx, file.info, &file.pattern, offset, buffer)
 	} else {
 		n, err = f.store.ReadRange(ctx, file.info, offset, buffer)
 	}

@@ -15,12 +15,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/storage"
 	"github.com/winfsp/cgofuse/fuse"
 )
 
 type openFile struct {
-	pattern readPattern
+	pattern cache.ReadPattern
 	info    storage.FileInfo
 	local   *os.File
 	edit    *workingEdit

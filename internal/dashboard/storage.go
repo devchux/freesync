@@ -161,7 +161,7 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 	}
 	store, err := service.NewStorage(ctx, cfg.StorageConfig)
 	if err == nil {
-		_, err = store.List(ctx, "")
+		_, err = store.ReadDir(ctx, "")
 	}
 	if ctx.Err() != nil {
 		w.WriteHeader(http.StatusRequestTimeout)

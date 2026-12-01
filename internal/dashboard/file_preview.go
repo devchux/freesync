@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devchux/freesync/internal/cache"
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/service"
 )
 
@@ -74,7 +76,12 @@ func (d *dashboardStorage) previewFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := make([]byte, int(file.Size))
-	if n, err := store.ReadRange(ctx, file, 0, data); err != nil || n != len(data) {
+	disk, _ := cache.OpenDisk(config.StorageCachePath(d.dir, cfg.StorageConfig))
+	if disk != nil {
+		defer disk.Close()
+	}
+	reader := cache.NewReader(ctx, store, disk, 30*time.Second)
+	if n, err := reader.Read(ctx, file, new(cache.ReadPattern), 0, data); err != nil || n != len(data) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}

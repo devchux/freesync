@@ -182,6 +182,13 @@ func (c *Client) PatchSupported() bool { return c.patch }
 
 func (c *Client) WritableMount() bool { return c.writable }
 
+// List returns all objects under a prefix for recursive operations.
+func (c *Client) List(ctx context.Context, prefix string) ([]storage.Object, error) {
+	var objects []storage.Object
+	err := c.get(ctx, "list", url.Values{"prefix": {prefix}}, &objects)
+	return objects, err
+}
+
 func (c *Client) ReadDir(ctx context.Context, dir string) ([]service.DriveEntry, error) {
 	var objects []storage.Object
 	prefix := dir

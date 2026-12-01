@@ -1,10 +1,12 @@
-import { ChevronRight, Folder, Grid2X2, List } from "lucide-react";
+import { ChevronRight, Folder, Grid2X2, List, Trash2 } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { StatusMessage } from "@/components/ui/status";
 import {
   Table,
@@ -20,7 +22,7 @@ import { DIRECT_API, QUERY_KEYS } from "@/utils/constants";
 import { apiErrorMessage } from "@/utils/errors";
 import { folderSearch, formatFileSize, mediaPreviewType, sortFileEntries, type FileEntry, type FileView } from "@/utils/files";
 import type { SavedConnection } from "../types";
-import { FileActionDialog, FileActions, type FileAction } from "./file-actions";
+import { DeleteItemsDialog, FileActionDialog, FileActions, type FileAction, type Selection } from "./file-actions";
 import { AddStorageItems } from "./add-storage-items";
 import { FileThumbnail, FileVisual } from "./file-visual";
 
@@ -29,15 +31,37 @@ export function BrowseConnection({
 }: {
   connection: SavedConnection;
 }) {
-  const id = useId();
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const folder = params.get("folder") ?? "";
-  const view = params.get("view") === "list" ? "list" : "grid";
-  const [action, setAction] = useState<FileAction>();
   const [passphrase, setPassphrase] = useState<string>();
+  return (
+    <BrowseFolder
+      key={JSON.stringify([connection.id, folder])}
+      connection={connection}
+      folder={folder}
+      passphrase={passphrase}
+      setPassphrase={setPassphrase}
+    />
+  );
+}
+
+function BrowseFolder({ connection, folder, passphrase, setPassphrase }: {
+  connection: SavedConnection;
+  folder: string;
+  passphrase?: string;
+  setPassphrase: (passphrase?: string) => void;
+}) {
+  const id = useId();
+  const queryClient = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const view = params.get("view") === "list" ? "list" : "grid";
+  const [action, setAction] = useState<Selection & { kind: "preview" | "download" }>();
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [deleteItems, setDeleteItems] = useState<Selection[]>();
+  const queryKey = [...QUERY_KEYS.browse, connection.id, folder];
   const locked = connection.provider === "sftp" && passphrase === undefined;
   const listing = useQuery({
-    queryKey: [...QUERY_KEYS.browse, connection.id, folder],
+    queryKey,
     queryFn: async ({ signal }) =>
       (
         await api.post<FileEntry[]>(
@@ -56,6 +80,49 @@ export function BrowseConnection({
   });
 
   const entries = listing.data && sortFileEntries(listing.data);
+  const items = entries?.map((entry) => ({
+    entry,
+    path: folder ? `${folder}/${entry.name}` : entry.name,
+  })) ?? [];
+  const selectedItems = items.filter(({ path }) => selected.has(path));
+  const selecting = selectedItems.length > 0;
+  const allSelected = selecting && selectedItems.length === items.length;
+
+  function setItemSelected(path: string, checked: boolean) {
+    setSelected((previous) => {
+      const next = new Set(previous);
+      if (checked) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+  }
+
+  function handleAction({ kind, entry, path }: FileAction) {
+    if (kind === "select") setItemSelected(path, true);
+    else if (kind === "delete") setDeleteItems([{ entry, path }]);
+    else setAction({ kind, entry, path });
+  }
+
+  function itemCheckbox(entry: FileEntry, path: string) {
+    return (
+      <Checkbox
+        aria-label={`Select ${entry.name}`}
+        checked={selected.has(path)}
+        onCheckedChange={(checked) => setItemSelected(path, checked)}
+      />
+    );
+  }
+
+  async function refreshAfterDelete(deleted: Selection[]) {
+    const deletedPaths = new Set(deleted.map(({ path }) => path));
+    const deletedNames = new Set(deleted.map(({ entry }) => entry.name));
+    setSelected((previous) => new Set([...previous].filter((path) => !deletedPaths.has(path))));
+    queryClient.setQueriesData<FileEntry[]>({ queryKey, exact: true }, (current) =>
+      current?.filter((entry) => !deletedNames.has(entry.name)),
+    );
+    await queryClient.invalidateQueries({ queryKey, exact: true });
+  }
+
   const parts = folder ? folder.split("/") : [];
   const breadcrumbs = [connection.name, ...parts];
 
@@ -191,6 +258,22 @@ export function BrowseConnection({
               onAdded={listing.refetch}
             />
           )}
+          {selecting && (
+            <div role="group" aria-label="Selection actions" className="flex flex-wrap items-center gap-3">
+              <Label>
+                <Checkbox
+                  aria-labelledby={`${id}-select-all`}
+                  checked={allSelected}
+                  indeterminate={!allSelected}
+                  onCheckedChange={() => setSelected(new Set(allSelected ? [] : items.map(({ path }) => path)))}
+                />
+                <span id={`${id}-select-all`}>Select All</span>
+              </Label>
+              <Button variant="destructive" onClick={() => setDeleteItems(selectedItems)}>
+                <Trash2 aria-hidden="true" data-icon="inline-start" /> Delete
+              </Button>
+            </div>
+          )}
           {entries?.length === 0 && (
             <StatusMessage title="This folder is empty" />
           )}
@@ -201,8 +284,7 @@ export function BrowseConnection({
                 aria-label="Folder contents"
                 className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,7rem),1fr))] gap-x-3 gap-y-4 sm:grid-cols-[repeat(auto-fill,minmax(8rem,1fr))]"
               >
-                {entries.map((entry) => {
-                  const path = folder ? `${folder}/${entry.name}` : entry.name;
+                {items.map(({ entry, path }) => {
                   const visual = (
                     <FileThumbnail
                       entry={entry}
@@ -228,8 +310,9 @@ export function BrowseConnection({
                   );
                   return (
                     <li key={path} className="relative min-w-0 pt-7">
+                      {selecting && <div className="absolute start-2 top-2">{itemCheckbox(entry, path)}</div>}
                       <div className="absolute end-0 top-0">
-                        <FileActions entry={entry} path={path} onAction={setAction} />
+                        <FileActions entry={entry} path={path} onAction={handleAction} />
                       </div>
                       {entry.directory ? (
                         <Link
@@ -266,6 +349,7 @@ export function BrowseConnection({
                   </TableCaption>
                   <TableHeader>
                     <TableRow>
+                      {selecting && <TableHead scope="col" className="w-10"><span className="sr-only">Selection</span></TableHead>}
                       <TableHead scope="col" className="px-3">
                         Name
                       </TableHead>
@@ -276,10 +360,7 @@ export function BrowseConnection({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {entries.map((entry) => {
-                      const path = folder
-                        ? `${folder}/${entry.name}`
-                        : entry.name;
+                    {items.map(({ entry, path }) => {
                       const name = (
                         <>
                           <FileVisual entry={entry} compact />
@@ -288,6 +369,7 @@ export function BrowseConnection({
                       );
                       return (
                         <TableRow key={path}>
+                          {selecting && <TableCell className="ps-3">{itemCheckbox(entry, path)}</TableCell>}
                           <TableHead
                             scope="row"
                             className="whitespace-normal px-3"
@@ -312,7 +394,7 @@ export function BrowseConnection({
                           <TableCell className="px-3 text-end text-muted-foreground tabular-nums">
                             {entry.directory ? "—" : formatFileSize(entry.size)}
                           </TableCell>
-                          <TableCell><FileActions entry={entry} path={path} onAction={setAction} /></TableCell>
+                          <TableCell><FileActions entry={entry} path={path} onAction={handleAction} /></TableCell>
                         </TableRow>
                       );
                     })}
@@ -328,7 +410,15 @@ export function BrowseConnection({
           connectionId={connection.id}
           passphrase={passphrase}
           onClose={() => setAction(undefined)}
-          onDeleted={listing.refetch}
+        />
+      )}
+      {deleteItems && (
+        <DeleteItemsDialog
+          items={deleteItems}
+          connectionId={connection.id}
+          passphrase={passphrase}
+          onClose={() => setDeleteItems(undefined)}
+          onDeleted={refreshAfterDelete}
         />
       )}
     </section>

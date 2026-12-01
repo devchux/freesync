@@ -30,6 +30,10 @@ func Dashboard(mode Mode, api http.Handler) http.Handler {
 		if mode == DirectStorage {
 			paths = []string{"/welcome", "/server", "/setup", "/connections", "/connections/new", "/connections/{connection}/files", "/settings", "/settings/sharing", "/settings/restore-backup", "/settings/open-server", "/settings/mount-drive", "/host"}
 		}
+		paths = append(paths, "/files")
+		if mode == ManagedDrives {
+			paths = append(paths, "/settings")
+		}
 		for _, path := range paths {
 			mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 				entry := r.Clone(r.Context())

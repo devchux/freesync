@@ -15,6 +15,7 @@ type CatalogEntry struct {
 	Size       int64
 	FolderHash sql.NullString
 	PathHash   sql.NullString
+	Modified   int64
 }
 
 type ManagedAccount struct {
@@ -22,6 +23,11 @@ type ManagedAccount struct {
 	Email        []byte
 	FullName     []byte
 	PasswordHash []byte
+}
+
+type ManagedBackupToken struct {
+	ID        int32
+	TokenHash string
 }
 
 type ManagedCommit struct {
@@ -42,6 +48,7 @@ type ManagedFile struct {
 	Revision []byte
 	Size     int64
 	Modified int64
+	Created  int64
 }
 
 type ManagedGrant struct {
@@ -55,6 +62,14 @@ type ManagedHistorySetting struct {
 	Drive       []byte
 	MaxAgeDays  int64
 	MaxVersions int64
+}
+
+type ManagedInviteLink struct {
+	Drive     []byte
+	Email     []byte
+	TokenHash []byte
+	Writable  int32
+	Expires   int64
 }
 
 type ManagedMember struct {

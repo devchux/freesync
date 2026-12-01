@@ -1,8 +1,10 @@
+import { RefreshCw } from "lucide-react";
 import { ROUTES, SETTINGS_LINKS } from "@/utils/constants";
 import { useState } from "react";
-import { ChevronDown, HardDrive, Settings } from "lucide-react";
+import { ArrowLeft, ChevronDown, FolderOpen, HardDrive, Settings } from "lucide-react";
 import {
   Navigate,
+  Link,
   NavLink,
   Outlet,
   Route,
@@ -21,6 +23,7 @@ import {
   StorageConnectionsPage,
   StorageFilesPage,
 } from "../pages/dashboard/connections";
+import { FilesPage } from "../pages/dashboard/files";
 import { SettingsPage } from "../pages/dashboard/settings";
 import { StorageSetupPage } from "../pages/onboarding/setup";
 import { WelcomePage } from "../pages/onboarding/welcome";
@@ -65,6 +68,7 @@ export function DirectDashboardRoutes() {
         />
         {connections.isError && (
           <Button className="mt-4" onClick={() => void connections.refetch()}>
+            <RefreshCw aria-hidden="true" data-icon="inline-start" />
             Retry
           </Button>
         )}
@@ -79,7 +83,7 @@ export function DirectDashboardRoutes() {
     currentSetting?.label ??
     (onSettings
       ? "Settings"
-      : matchPath(ROUTES.storageFiles, pathname)
+      : (matchPath(ROUTES.storageFiles, pathname) || matchPath(ROUTES.files, pathname))
         ? "Files"
         : matchPath(ROUTES.addStorage, pathname)
           ? "Add a storage connection"
@@ -90,14 +94,12 @@ export function DirectDashboardRoutes() {
         <HardDrive aria-hidden="true" className="size-4 shrink-0" />
         Storage
       </NavLink>
+      <NavLink to={ROUTES.files} className="dashboard-link">
+        <FolderOpen aria-hidden="true" className="size-4 shrink-0" />
+        Files
+      </NavLink>
       <div className="grid gap-1 max-md:basis-full">
-        <div
-          className={
-            onSettings
-              ? "flex rounded-lg bg-sidebar-accent text-sidebar-accent-foreground"
-              : "flex rounded-lg hover:bg-sidebar-accent"
-          }
-        >
+        <div className="flex rounded-lg">
           <NavLink
             to={ROUTES.settings}
             end
@@ -176,7 +178,16 @@ export function DirectDashboardRoutes() {
       />
       <Route
         element={
-          <DashboardLayout title={title} navigation={navigation}>
+          <DashboardLayout
+            title={title}
+            navigation={navigation}
+            sidebarFooter={
+              <Link to={ROUTES.welcome} className="dashboard-link">
+                <ArrowLeft aria-hidden="true" className="size-4 shrink-0" />
+                Back to welcome
+              </Link>
+            }
+          >
             <Outlet />
           </DashboardLayout>
         }
@@ -185,6 +196,7 @@ export function DirectDashboardRoutes() {
           path={ROUTES.storage}
           element={<StorageConnectionsPage connections={savedConnections} />}
         />
+        <Route path={ROUTES.files} element={<FilesPage connections={savedConnections} />} />
         <Route path={ROUTES.settings} element={<SettingsPage />} />
         <Route
           path={ROUTES.storageFiles}

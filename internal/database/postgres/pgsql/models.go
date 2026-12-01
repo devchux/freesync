@@ -9,6 +9,7 @@ type CatalogEntry struct {
 	Path      string
 	Directory bool
 	Size      int64
+	Modified  int64
 }
 
 type ManagedAccount struct {
@@ -16,6 +17,11 @@ type ManagedAccount struct {
 	Email        string
 	FullName     string
 	PasswordHash string
+}
+
+type ManagedBackupToken struct {
+	ID        int32
+	TokenHash string
 }
 
 type ManagedCommit struct {
@@ -36,6 +42,7 @@ type ManagedFile struct {
 	Revision string
 	Size     int64
 	Modified int64
+	Created  int64
 }
 
 type ManagedGrant struct {
@@ -49,6 +56,14 @@ type ManagedHistorySetting struct {
 	Drive       string
 	MaxAgeDays  int64
 	MaxVersions int64
+}
+
+type ManagedInviteLink struct {
+	Drive     string
+	Email     string
+	TokenHash string
+	Writable  int32
+	Expires   int64
 }
 
 type ManagedMember struct {

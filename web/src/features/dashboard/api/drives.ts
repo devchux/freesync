@@ -59,7 +59,29 @@ export async function claimInviteLink(drive: string, token: string) {
   await api.post(driveURL(drive, "claim-invite"), { token });
 }
 
-type ManagedDirectoryPage = { Objects: { Key: string; Size: number }[]; Next: string };
+export type ManagedObject = { Key: string; Size: number; Created?: string; LastModified?: string };
+type ManagedDirectoryPage = { Objects: ManagedObject[]; Next: string };
+
+export async function loadManagedInventory(drive: string, signal: AbortSignal) {
+  const { data } = await api.get<ManagedObject[] | null>(driveURL(drive, "list"), { signal });
+  return data ?? [];
+}
+
+export function managedItem(drive: string, object: ManagedObject) {
+  const directory = object.Key.endsWith("/");
+  const path = object.Key.replace(/\/$/, "");
+  return {
+    path,
+    storage: drive,
+    entry: {
+      name: path.split("/").at(-1) ?? path,
+      directory,
+      size: object.Size,
+      created: object.Created,
+      modified: object.LastModified?.startsWith("0001-") ? undefined : object.LastModified,
+    },
+  };
+}
 
 export async function loadManagedDirectory(drive: string, folder: string, after: string, signal: AbortSignal) {
   const prefix = folder ? `${folder}/` : "";

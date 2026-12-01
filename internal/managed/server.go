@@ -221,7 +221,12 @@ func (s *Server) stat(ctx context.Context, drive, key string) (storage.FileInfo,
 }
 
 func managedObject(file database.ManagedFile) storage.Object {
-	return storage.Object{Key: file.Path, Size: file.Size, LastModified: time.Unix(0, file.Modified).UTC()}
+	object := storage.Object{Key: file.Path, Size: file.Size, LastModified: time.Unix(0, file.Modified).UTC()}
+	if file.Created != 0 {
+		created := time.Unix(0, file.Created).UTC()
+		object.Created = &created
+	}
+	return object
 }
 
 func (s *Server) list(ctx context.Context, drive, prefix string) ([]storage.Object, error) {
@@ -471,7 +476,7 @@ func (s *Server) publish(r *http.Request, drive, member, key string, write func(
 	} else {
 		modified := now.UnixNano()
 		if revision == "" {
-			err = queries.InsertManagedFile(ctx, drive, key, next, size, modified)
+			err = queries.InsertManagedFile(ctx, drive, key, next, size, modified, modified)
 		} else {
 			err = queries.ReplaceManagedRevision(ctx, drive, key, revision, next, size, modified)
 		}

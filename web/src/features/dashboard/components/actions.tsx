@@ -1,3 +1,4 @@
+import { Check, Folder, FolderOpen } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
@@ -26,6 +27,7 @@ export function DriveActions({ drive, onChanged }: { drive: Row; onChanged: () =
 
   if (drive.pending) {
     return <Button variant="outline" disabled={pending} onClick={() => void accept()}>
+      <Check aria-hidden="true" data-icon="inline-start" />
       {pending ? "Accepting…" : "Accept invitation"}
     </Button>;
   }
@@ -33,6 +35,7 @@ export function DriveActions({ drive, onChanged }: { drive: Row; onChanged: () =
   return (
     <div className="grid gap-2">
       <Button variant="outline" className="justify-self-start" aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>
+        {browsing ? <Folder aria-hidden="true" data-icon="inline-start" /> : <FolderOpen aria-hidden="true" data-icon="inline-start" />}
         {browsing ? "Hide files" : "Browse files"}
       </Button>
       {browsing && <ManagedFiles drive={drive.name} />}

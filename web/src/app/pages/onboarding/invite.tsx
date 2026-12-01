@@ -1,3 +1,4 @@
+import { Check, Repeat2 } from "lucide-react";
 import { ROUTES } from "@/utils/constants";
 import { useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -63,8 +64,8 @@ export function InvitePage() {
           <div className="grid gap-4">
             <p className="text-sm text-muted-foreground">Accept the invitation to add this drive to your workspace.</p>
             <div className="flex flex-wrap gap-2">
-              <Button disabled={pending} onClick={() => void accept()}>Accept invitation</Button>
-              <Button disabled={pending} variant="outline" onClick={() => void switchAccount()}>Switch account</Button>
+              <Button disabled={pending} onClick={() => void accept()}><Check aria-hidden="true" data-icon="inline-start" /> Accept invitation</Button>
+              <Button disabled={pending} variant="outline" onClick={() => void switchAccount()}><Repeat2 aria-hidden="true" data-icon="inline-start" /> Switch account</Button>
             </div>
           </div>
         )}

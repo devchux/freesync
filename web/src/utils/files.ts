@@ -1,6 +1,6 @@
 import { MAX_PREVIEW_BYTES } from "./constants";
 
-export type FileEntry = { name: string; directory: boolean; size: number };
+export type FileEntry = { name: string; directory: boolean; size: number; created?: string; modified?: string };
 export type FileView = "grid" | "list";
 
 const fileNameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });

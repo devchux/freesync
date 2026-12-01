@@ -10,8 +10,8 @@ import (
 )
 
 const insertCatalogEntry = `-- name: InsertCatalogEntry :exec
-INSERT INTO catalog_entries (folder, path, directory, size)
-VALUES (?, ?, ?, ?)
+INSERT INTO catalog_entries (folder, path, directory, size, modified)
+VALUES (?, ?, ?, ?, ?)
 `
 
 type InsertCatalogEntryParams struct {
@@ -19,6 +19,7 @@ type InsertCatalogEntryParams struct {
 	Path      []byte
 	Directory bool
 	Size      int64
+	Modified  int64
 }
 
 func (q *Queries) InsertCatalogEntry(ctx context.Context, arg InsertCatalogEntryParams) error {
@@ -27,6 +28,7 @@ func (q *Queries) InsertCatalogEntry(ctx context.Context, arg InsertCatalogEntry
 		arg.Path,
 		arg.Directory,
 		arg.Size,
+		arg.Modified,
 	)
 	return err
 }

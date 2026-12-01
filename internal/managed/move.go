@@ -62,7 +62,7 @@ func (s *Server) moveFile(r *http.Request, drive, source string) error {
 		return err
 	}
 	if revision == "" {
-		err = q.InsertManagedFile(ctx, drive, destination, from.Revision, from.Size, from.Modified)
+		err = q.InsertManagedFile(ctx, drive, destination, from.Revision, from.Size, from.Modified, from.Created)
 	} else {
 		err = q.UpdateManagedFile(ctx, from.Revision, from.Size, from.Modified, drive, destination)
 	}

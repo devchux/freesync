@@ -1,4 +1,4 @@
-import { Download, Ellipsis, Eye, SquareCheck, Trash2 } from "lucide-react";
+import { Download, Ellipsis, Eye, Info, SquareCheck, Trash2, X } from "lucide-react";
 import { flushSync } from "react-dom";
 import { useEffect, useId, useRef, useState } from "react";
 import {
@@ -20,10 +20,13 @@ import { apiErrorMessage } from "@/utils/errors";
 import { formatFileSize, mediaPreviewType, type FileEntry } from "@/utils/files";
 
 export type Selection = { entry: FileEntry; path: string };
-export type FileAction = Selection & { kind: "preview" | "download" | "delete" | "select" };
+export type FileAction = Selection & { kind: "preview" | "download" | "delete" | "select" | "info" };
 
-export function FileActions({ entry, path, onAction }: Selection & {
+export function FileActions({ entry, path, onAction, canTransfer = true, canPreview = canTransfer, canDelete = true }: Selection & {
   onAction: (action: FileAction) => void;
+  canTransfer?: boolean;
+  canPreview?: boolean;
+  canDelete?: boolean;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -42,32 +45,46 @@ export function FileActions({ entry, path, onAction }: Selection & {
       {open && (
         <PopoverContent align="end" className="w-40 gap-1">
           <PopoverTitle className="sr-only">Actions for {entry.name}</PopoverTitle>
-          {mediaPreviewType(entry) && (
+          <Button variant="ghost" className="justify-start" onClick={() => choose("info")}>
+            <Info aria-hidden="true" data-icon="inline-start" /> View info
+          </Button>
+          {canPreview && mediaPreviewType(entry) && (
             <Button variant="ghost" className="justify-start" onClick={() => choose("preview")}>
               <Eye aria-hidden="true" data-icon="inline-start" /> Preview
             </Button>
           )}
-          <Button variant="ghost" className="justify-start" onClick={() => choose("download")}>
+          {canTransfer && <Button variant="ghost" className="justify-start" onClick={() => choose("download")}>
             <Download aria-hidden="true" data-icon="inline-start" /> Download
-          </Button>
+          </Button>}
           <Button variant="ghost" className="justify-start" onClick={() => choose("select")}>
             <SquareCheck aria-hidden="true" data-icon="inline-start" /> Select
           </Button>
-          <Button variant="ghost" className="justify-start text-destructive" onClick={() => choose("delete")}>
+          {canDelete && <Button variant="ghost" className="justify-start text-destructive" onClick={() => choose("delete")}>
             <Trash2 aria-hidden="true" data-icon="inline-start" /> Delete
-          </Button>
+          </Button>}
         </PopoverContent>
       )}
     </Popover>
   );
 }
 
-export function DeleteItemsDialog({ items, connectionId, passphrase, onClose, onDeleted }: {
-  items: Selection[];
-  connectionId: string;
-  passphrase?: string;
+export function deleteConnectionItem(target: Selection, connectionId: string, passphrase?: string) {
+  return api.delete(`${DIRECT_API}/files`, {
+    data: {
+      connectionId,
+      passphrase: passphrase ?? "",
+      path: target.path,
+      directory: target.entry.directory,
+    },
+  });
+}
+
+export function DeleteItemsDialog<T extends Selection>({ items, removeItem, onClose, onDeleted, recursive = true }: {
+  items: T[];
+  removeItem: (item: T) => Promise<unknown>;
   onClose: () => void;
-  onDeleted: (deleted: Selection[]) => Promise<unknown>;
+  onDeleted: (deleted: T[]) => Promise<unknown>;
+  recursive?: boolean;
 }) {
   const [remaining, setRemaining] = useState(items);
   const [pending, setPending] = useState(false);
@@ -77,19 +94,12 @@ export function DeleteItemsDialog({ items, connectionId, passphrase, onClose, on
   async function remove() {
     setPending(true);
     setError("");
-    const deleted: Selection[] = [];
-    const failed: Selection[] = [];
+    const deleted: T[] = [];
+    const failed: T[] = [];
     let failure = "";
     for (const target of remaining) {
       try {
-        await api.delete(`${DIRECT_API}/files`, {
-          data: {
-            connectionId,
-            passphrase: passphrase ?? "",
-            path: target.path,
-            directory: target.entry.directory,
-          },
-        });
+        await removeItem(target);
         deleted.push(target);
       } catch (cause) {
         failed.push(target);
@@ -114,7 +124,7 @@ export function DeleteItemsDialog({ items, connectionId, passphrase, onClose, on
             {remaining.length === 1 ? `Delete ${item.entry.name}?` : `Delete ${remaining.length} items?`}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {remaining.length > 1
+            {!recursive ? "This permanently deletes the selected items. Shared drive folders must be empty." : remaining.length > 1
               ? "This permanently deletes the selected items, including everything inside selected folders."
               : item.entry.directory
                 ? "This permanently deletes the folder and everything inside it."
@@ -124,8 +134,9 @@ export function DeleteItemsDialog({ items, connectionId, passphrase, onClose, on
         {pending && <p role="status" className="text-sm">Deleting…</p>}
         {error && <FieldError>{error}</FieldError>}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={pending}><X aria-hidden="true" data-icon="inline-start" /> Cancel</AlertDialogCancel>
           <AlertDialogAction variant="destructive" disabled={pending} onClick={() => void remove()}>
+            <Trash2 aria-hidden="true" data-icon="inline-start" />
             {pending ? "Deleting…" : "Delete"}
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -192,10 +203,12 @@ export function FileActionDialog({ action, connectionId, passphrase, onClose }: 
         )}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" onClick={() => dialog.current?.close()}>
+            <X aria-hidden="true" data-icon="inline-start" />
             Close
           </Button>
           {kind === "download" && url && (
             <Button render={<a href={url} download onClick={() => dialog.current?.close()} />} nativeButton={false}>
+              <Download aria-hidden="true" data-icon="inline-start" />
               {entry.directory ? "Download ZIP" : "Download file"}
             </Button>
           )}

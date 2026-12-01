@@ -1,3 +1,4 @@
+import { Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatusMessage } from "@/components/ui/status";
 import { useStopMount } from "../hooks/storage";
@@ -41,6 +42,7 @@ export function MountActivity({ status }: { status?: MountStatus }) {
         disabled={stop.isPending}
         onClick={() => stop.mutate()}
       >
+        <Unplug aria-hidden="true" data-icon="inline-start" />
         {state === "starting" ? "Cancel mount" : "Unmount"}
       </Button>
       {stop.isError && (

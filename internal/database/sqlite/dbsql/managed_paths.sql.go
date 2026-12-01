@@ -10,7 +10,7 @@ import (
 )
 
 const managedFilesByPrefix = `-- name: ManagedFilesByPrefix :many
-SELECT drive, path, revision, size, modified FROM managed_files
+SELECT drive, path, revision, size, modified, created FROM managed_files
 WHERE drive = ?1
   AND substr(path, 1, length(CAST(?2 AS TEXT))) = CAST(?3 AS TEXT)
 ORDER BY path
@@ -37,6 +37,7 @@ func (q *Queries) ManagedFilesByPrefix(ctx context.Context, arg ManagedFilesByPr
 			&i.Revision,
 			&i.Size,
 			&i.Modified,
+			&i.Created,
 		); err != nil {
 			return nil, err
 		}

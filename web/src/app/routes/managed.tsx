@@ -1,10 +1,15 @@
+import { RefreshCw } from "lucide-react";
 import { ROUTES } from "@/utils/constants";
-import { Layers3 } from "lucide-react";
-import { Navigate, NavLink, Route, Routes } from "react-router-dom";
+import { FolderOpen, Layers3, LogOut, Settings } from "lucide-react";
+import { Navigate, NavLink, Route, Routes, Outlet, useLocation } from "react-router-dom";
 import { useManagedDrives } from "@/features/dashboard/hooks/drives";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/components/ui/toast";
+import { useSignOut } from "@/features/auth";
 import { StatusMessage } from "@/components/ui/status";
 import { DashboardLayout } from "../layouts/dashboard";
+import { FilesPage } from "../pages/dashboard/files";
+import { VersionHistorySettings } from "@/features/dashboard/components/version-history";
 import { ManagedDrivesPage } from "../pages/dashboard/drives";
 import { OnboardingLayout } from "../layouts/onboarding";
 import { InvitePage } from "../pages/onboarding/invite";
@@ -13,7 +18,20 @@ import { AuthorizeMountPage } from "../pages/onboarding/authorize";
 import { SignupPage } from "../pages/onboarding/signup";
 
 export function ManagedDashboardRoutes() {
-  const { inventory, refresh } = useManagedDrives();
+  const { pathname } = useLocation();
+  const { inventory, refresh, markSignedOut } = useManagedDrives();
+  const { mutateAsync: signOut, isPending: signingOut } = useSignOut();
+
+  async function handleSignOut() {
+    try {
+      await signOut();
+      await markSignedOut();
+      toast.add({ title: "Signed out" });
+    } catch {
+      toast.add({ title: "Couldn’t sign out", description: "Try again in a moment." });
+    }
+  }
+
   if (inventory.state === "loading" || inventory.state === "error") {
     return (
       <OnboardingLayout>
@@ -28,6 +46,7 @@ export function ManagedDashboardRoutes() {
         />
         {inventory.state === "error" && (
           <Button className="mt-4" onClick={() => void refresh()}>
+            <RefreshCw aria-hidden="true" data-icon="inline-start" />
             Retry
           </Button>
         )}
@@ -58,24 +77,52 @@ export function ManagedDashboardRoutes() {
     );
   }
 
+  const rows = inventory.state === "ready" ? inventory.rows : [];
   return (
     <Routes>
       <Route
-        path="/"
         element={
           <DashboardLayout
-            title="Shared drives"
+            title={pathname === ROUTES.files ? "Files" : pathname === ROUTES.settings ? "Settings" : "Shared drives"}
+            sidebarFooter={
+              <Button
+                variant="ghost"
+                className="min-h-11 w-full justify-start"
+                onClick={() => void handleSignOut()}
+                disabled={signingOut}
+              >
+                <LogOut aria-hidden="true" data-icon="inline-start" />
+                {signingOut ? "Signing out…" : "Sign out"}
+              </Button>
+            }
             navigation={
-              <NavLink to="/" end className="dashboard-link">
-                <Layers3 aria-hidden="true" className="size-4 shrink-0" />
-                Shared drives
-              </NavLink>
+              <>
+                <NavLink to="/" end className="dashboard-link">
+                  <Layers3 aria-hidden="true" className="size-4 shrink-0" />
+                  Shared drives
+                </NavLink>
+                <NavLink to={ROUTES.files} className="dashboard-link">
+                  <FolderOpen aria-hidden="true" className="size-4 shrink-0" />
+                  Files
+                </NavLink>
+                <NavLink to={ROUTES.settings} className="dashboard-link">
+                  <Settings aria-hidden="true" className="size-4 shrink-0" />
+                  Settings
+                </NavLink>
+              </>
             }
           >
-            <ManagedDrivesPage />
+            <Outlet />
           </DashboardLayout>
         }
-      />
+      >
+        <Route index element={<ManagedDrivesPage />} />
+        <Route path={ROUTES.files} element={<FilesPage
+          drives={rows.filter((drive) => !drive.pending).map((drive) => drive.name).sort()}
+          writableDrives={rows.filter((drive) => !drive.pending && drive.access !== "Read only").map((drive) => drive.name)}
+        />} />
+        <Route path={ROUTES.settings} element={<VersionHistorySettings drives={rows.filter((drive) => drive.owner).map((drive) => drive.name)} />} />
+      </Route>
       <Route path={`${ROUTES.invite}/:drive`} element={<InvitePage />} />
       <Route
         path={ROUTES.authorize}

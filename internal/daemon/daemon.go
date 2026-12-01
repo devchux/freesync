@@ -84,7 +84,8 @@ func (c *catalog) scan(ctx context.Context, store *service.Catalog) error {
 		if err != nil {
 			return err
 		}
-		file := service.CatalogEntry{Path: filepath.ToSlash(relative), Directory: info.IsDir()}
+		modified := info.ModTime().UTC()
+		file := service.CatalogEntry{Path: filepath.ToSlash(relative), Directory: info.IsDir(), Modified: &modified}
 		if !file.Directory {
 			file.Size = info.Size()
 			count++

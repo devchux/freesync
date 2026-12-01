@@ -1,9 +1,11 @@
+import { ArrowUp, ChevronDown, Folder, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { StatusMessage } from "@/components/ui/status";
 import { driveURL } from "@/utils/urls";
-import { loadManagedDirectory } from "../api/drives";
+import { ViewInfo } from "./file-info";
+import { loadManagedDirectory, managedItem } from "../api/drives";
 
 export function ManagedFiles({ drive }: { drive: string }) {
   const [folder, setFolder] = useState("");
@@ -18,9 +20,10 @@ export function ManagedFiles({ drive }: { drive: string }) {
   return (
     <section className="grid gap-3 rounded-lg border p-4" aria-label={`Files in ${drive}`} aria-busy={listing.isPending}>
       <div className="flex flex-wrap items-center gap-3">
-        {folder && <Button variant="outline" onClick={() => setFolder(folder.split("/").slice(0, -1).join("/"))}>Up one level</Button>}
+        {folder && <Button variant="outline" onClick={() => setFolder(folder.split("/").slice(0, -1).join("/"))}><ArrowUp aria-hidden="true" data-icon="inline-start" /> Up one level</Button>}
         <p className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]" aria-live="polite">{folder || drive}</p>
         <Button variant="outline" onClick={() => void listing.refetch()} disabled={listing.isFetching}>
+          <RefreshCw aria-hidden="true" data-icon="inline-start" />
           {listing.isError ? "Retry" : "Refresh"}
         </Button>
       </div>
@@ -29,14 +32,14 @@ export function ManagedFiles({ drive }: { drive: string }) {
       {listing.isSuccess && entries.length === 0 && <StatusMessage title="This folder is empty" />}
       {entries.length > 0 && (
         <ul className="divide-y">
-          {entries.map(({ Key }) => {
-            const directory = Key.endsWith("/");
-            const key = directory ? Key.slice(0, -1) : Key;
-            const name = key.split("/").at(-1) ?? key;
+          {entries.map((object) => {
+            const item = managedItem(drive, object);
+            const { path: key, entry: { directory, name } } = item;
             return (
-              <li key={Key} className="flex min-h-11 items-center py-1">
+              <li key={object.Key} className="flex min-h-11 items-center justify-between gap-2 py-1">
                 {directory ? (
                   <Button variant="ghost" className="h-auto max-w-full whitespace-normal py-2 text-start [overflow-wrap:anywhere]" onClick={() => setFolder(key)}>
+                    <Folder aria-hidden="true" data-icon="inline-start" />
                     {name}<span className="sr-only"> (folder)</span>
                   </Button>
                 ) : (
@@ -44,6 +47,7 @@ export function ManagedFiles({ drive }: { drive: string }) {
                     <span>{name}<span className="sr-only"> (download)</span></span>
                   </a>
                 )}
+                <ViewInfo {...item} />
               </li>
             );
           })}
@@ -51,6 +55,7 @@ export function ManagedFiles({ drive }: { drive: string }) {
       )}
       {listing.hasNextPage && (
         <Button variant="outline" className="justify-self-start" onClick={() => void listing.fetchNextPage()} disabled={listing.isFetching}>
+          <ChevronDown aria-hidden="true" data-icon="inline-start" />
           {listing.isFetchingNextPage ? "Loading…" : "Load more"}
         </Button>
       )}

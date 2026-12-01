@@ -1,3 +1,4 @@
+import { ShieldCheck } from "lucide-react";
 import { ROUTES } from "@/utils/constants";
 import { AUTH_API } from "@/utils/constants";
 import { useState } from "react";
@@ -46,6 +47,7 @@ export function AuthorizeMountPage({ signedIn, onSignIn }: { signedIn: boolean; 
           </p>
           {signedIn ? (
             <Button className="min-h-11 justify-self-start" disabled={pending} onClick={() => void approve()}>
+              <ShieldCheck aria-hidden="true" data-icon="inline-start" />
               {pending ? "Authorizing…" : "Authorize mount"}
             </Button>
           ) : <SignInForm onSuccess={onSignIn} />}

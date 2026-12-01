@@ -1,3 +1,4 @@
+import { HardDrive, X } from "lucide-react";
 import { useId, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -64,9 +65,11 @@ export function MountConnection({
         )}
         <div className="flex flex-wrap gap-2">
           <Button type="submit">
+            <HardDrive aria-hidden="true" data-icon="inline-start" />
             {mount.isPending ? "Mounting…" : "Mount drive"}
           </Button>
           <Button type="button" variant="ghost" onClick={onClose}>
+            <X aria-hidden="true" data-icon="inline-start" />
             Cancel
           </Button>
         </div>

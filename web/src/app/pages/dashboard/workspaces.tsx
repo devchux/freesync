@@ -1,3 +1,4 @@
+import { ExternalLink, Server } from "lucide-react";
 import { ROUTES } from "@/utils/constants";
 import { loadRecentServers, rememberRecentServer } from "@/utils/browser";
 import { parseServerAddress } from "@/utils/urls";
@@ -74,6 +75,7 @@ export function SharedWorkspacesPage({
               )}
             </Field>
             <Button className="justify-self-start" type="submit">
+              <Server aria-hidden="true" data-icon="inline-start" />
               Open server
             </Button>
           </form>
@@ -93,6 +95,7 @@ export function SharedWorkspacesPage({
                   href={local}
                   className={buttonVariants({ variant: "outline" })}
                 >
+                  <ExternalLink aria-hidden="true" data-icon="inline-start" />
                   Open shared drives
                 </a>
               </CardContent>

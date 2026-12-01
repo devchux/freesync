@@ -1,4 +1,4 @@
-import { FileUp, FolderPlus, FolderUp } from "lucide-react";
+import { FileUp, Files, FolderOpen, FolderPlus, FolderUp, Upload, X } from "lucide-react";
 import { isAxiosError } from "axios";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useDropzone } from "react-dropzone";
@@ -221,6 +221,7 @@ export function StorageItemsDialog({
             <input {...getInputProps()} {...directoryAttributes} />
             <p className="text-sm">{directory ? "Drop a folder here" : "Drop files here"}</p>
             <Button type="button" variant="outline" disabled={pending} onClick={open}>
+              {directory ? <FolderOpen aria-hidden="true" data-icon="inline-start" /> : <Files aria-hidden="true" data-icon="inline-start" />}
               {directory ? "Choose folder" : "Choose files"}
             </Button>
             {selection.length > 0 && (
@@ -235,8 +236,9 @@ export function StorageItemsDialog({
         {status && <p role="status" className="text-sm">{status}</p>}
         {error && <FieldError className="whitespace-pre-wrap wrap-anywhere">{error}</FieldError>}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="outline" disabled={pending} onClick={() => dialog.current?.close()}>Close</Button>
+          <Button type="button" variant="outline" disabled={pending} onClick={() => dialog.current?.close()}><X aria-hidden="true" data-icon="inline-start" /> Close</Button>
           <Button type="submit" disabled={pending || (mode !== "create" && !selection.length)}>
+            {mode === "create" ? <FolderPlus aria-hidden="true" data-icon="inline-start" /> : <Upload aria-hidden="true" data-icon="inline-start" />}
             {mode === "create" ? "Create folder" : "Upload"}
           </Button>
         </div>

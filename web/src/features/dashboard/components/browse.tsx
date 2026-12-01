@@ -1,30 +1,20 @@
-import { ChevronRight, Folder, Grid2X2, List, Trash2 } from "lucide-react";
+import { ChevronRight, Folder, FolderOpen, RefreshCw } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { StatusMessage } from "@/components/ui/status";
-import {
-  Table,
-  TableBody,
-  TableCaption,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { api } from "@/lib/axios";
 import { DIRECT_API, QUERY_KEYS } from "@/utils/constants";
 import { apiErrorMessage } from "@/utils/errors";
-import { folderSearch, formatFileSize, mediaPreviewType, sortFileEntries, type FileEntry, type FileView } from "@/utils/files";
+import { folderSearch, sortFileEntries, type FileEntry } from "@/utils/files";
 import type { SavedConnection } from "../types";
-import { DeleteItemsDialog, FileActionDialog, FileActions, type FileAction, type Selection } from "./file-actions";
+import { FileInfoDialog } from "./file-info";
+import { deleteConnectionItem, DeleteItemsDialog, FileActionDialog, type Selection } from "./file-actions";
 import { AddStorageItems } from "./add-storage-items";
-import { FileThumbnail, FileVisual } from "./file-visual";
+import { FileListing, FileViewToggle, useFileView } from "./file-listing";
 
 export function BrowseConnection({
   connection,
@@ -53,10 +43,8 @@ function BrowseFolder({ connection, folder, passphrase, setPassphrase }: {
 }) {
   const id = useId();
   const queryClient = useQueryClient();
-  const [params, setParams] = useSearchParams();
-  const view = params.get("view") === "list" ? "list" : "grid";
-  const [action, setAction] = useState<Selection & { kind: "preview" | "download" }>();
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const { view, setView } = useFileView();
+  const [action, setAction] = useState<Selection & { kind: "preview" | "download" | "info" }>();
   const [deleteItems, setDeleteItems] = useState<Selection[]>();
   const queryKey = [...QUERY_KEYS.browse, connection.id, folder];
   const locked = connection.provider === "sftp" && passphrase === undefined;
@@ -80,43 +68,13 @@ function BrowseFolder({ connection, folder, passphrase, setPassphrase }: {
   });
 
   const entries = listing.data && sortFileEntries(listing.data);
-  const items = entries?.map((entry) => ({
-    entry,
-    path: folder ? `${folder}/${entry.name}` : entry.name,
-  })) ?? [];
-  const selectedItems = items.filter(({ path }) => selected.has(path));
-  const selecting = selectedItems.length > 0;
-  const allSelected = selecting && selectedItems.length === items.length;
-
-  function setItemSelected(path: string, checked: boolean) {
-    setSelected((previous) => {
-      const next = new Set(previous);
-      if (checked) next.add(path);
-      else next.delete(path);
-      return next;
-    });
-  }
-
-  function handleAction({ kind, entry, path }: FileAction) {
-    if (kind === "select") setItemSelected(path, true);
-    else if (kind === "delete") setDeleteItems([{ entry, path }]);
-    else setAction({ kind, entry, path });
-  }
-
-  function itemCheckbox(entry: FileEntry, path: string) {
-    return (
-      <Checkbox
-        aria-label={`Select ${entry.name}`}
-        checked={selected.has(path)}
-        onCheckedChange={(checked) => setItemSelected(path, checked)}
-      />
-    );
-  }
+  const items = entries?.map((entry) => {
+    const path = folder ? `${folder}/${entry.name}` : entry.name;
+    return { entry, path, id: path, href: folderSearch(path, view), connection, passphrase };
+  }) ?? [];
 
   async function refreshAfterDelete(deleted: Selection[]) {
-    const deletedPaths = new Set(deleted.map(({ path }) => path));
     const deletedNames = new Set(deleted.map(({ entry }) => entry.name));
-    setSelected((previous) => new Set([...previous].filter((path) => !deletedPaths.has(path))));
     queryClient.setQueriesData<FileEntry[]>({ queryKey, exact: true }, (current) =>
       current?.filter((entry) => !deletedNames.has(entry.name)),
     );
@@ -125,13 +83,6 @@ function BrowseFolder({ connection, folder, passphrase, setPassphrase }: {
 
   const parts = folder ? folder.split("/") : [];
   const breadcrumbs = [connection.name, ...parts];
-
-  function setView(next: FileView) {
-    const search = new URLSearchParams(params);
-    if (next === "list") search.set("view", "list");
-    else search.delete("view");
-    setParams(search, { replace: true });
-  }
 
   return (
     <section className="grid gap-5" aria-label="File browser">
@@ -175,32 +126,7 @@ function BrowseFolder({ connection, folder, passphrase, setPassphrase }: {
             })}
           </ol>
         </nav>
-        <div
-          role="group"
-          aria-label="File view"
-          className="flex shrink-0 gap-1 rounded-lg border p-1"
-        >
-          <Button
-            type="button"
-            size="icon"
-            variant={view === "grid" ? "secondary" : "ghost"}
-            aria-label="Grid view"
-            aria-pressed={view === "grid"}
-            onClick={() => setView("grid")}
-          >
-            <Grid2X2 aria-hidden="true" />
-          </Button>
-          <Button
-            type="button"
-            size="icon"
-            variant={view === "list" ? "secondary" : "ghost"}
-            aria-label="List view"
-            aria-pressed={view === "list"}
-            onClick={() => setView("list")}
-          >
-            <List aria-hidden="true" />
-          </Button>
-        </div>
+        <FileViewToggle view={view} setView={setView} />
       </div>
 
       {locked ? (
@@ -220,6 +146,7 @@ function BrowseFolder({ connection, folder, passphrase, setPassphrase }: {
             <Input id={id} name="passphrase" type="password" />
           </Field>
           <Button className="justify-self-start" type="submit">
+            <FolderOpen aria-hidden="true" data-icon="inline-start" />
             Open files
           </Button>
         </form>
@@ -245,6 +172,7 @@ function BrowseFolder({ connection, folder, passphrase, setPassphrase }: {
                     : void listing.refetch()
                 }
               >
+                <RefreshCw aria-hidden="true" data-icon="inline-start" />
                 Retry
               </Button>
             </div>
@@ -258,155 +186,22 @@ function BrowseFolder({ connection, folder, passphrase, setPassphrase }: {
               onAdded={listing.refetch}
             />
           )}
-          {selecting && (
-            <div role="group" aria-label="Selection actions" className="flex flex-wrap items-center gap-3">
-              <Label>
-                <Checkbox
-                  aria-labelledby={`${id}-select-all`}
-                  checked={allSelected}
-                  indeterminate={!allSelected}
-                  onCheckedChange={() => setSelected(new Set(allSelected ? [] : items.map(({ path }) => path)))}
-                />
-                <span id={`${id}-select-all`}>Select All</span>
-              </Label>
-              <Button variant="destructive" onClick={() => setDeleteItems(selectedItems)}>
-                <Trash2 aria-hidden="true" data-icon="inline-start" /> Delete
-              </Button>
-            </div>
+          {entries?.length === 0 && <StatusMessage title="This folder is empty" />}
+          {items.length > 0 && (
+            <FileListing
+              items={items}
+              view={view}
+              label="Folder contents"
+              onOpen={(kind, item) => setAction({ ...item, kind })}
+              onDelete={setDeleteItems}
+            />
           )}
-          {entries?.length === 0 && (
-            <StatusMessage title="This folder is empty" />
-          )}
-          {entries &&
-            entries.length > 0 &&
-            (view === "grid" ? (
-              <ul
-                aria-label="Folder contents"
-                className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,7rem),1fr))] gap-x-3 gap-y-4 sm:grid-cols-[repeat(auto-fill,minmax(8rem,1fr))]"
-              >
-                {items.map(({ entry, path }) => {
-                  const visual = (
-                    <FileThumbnail
-                      entry={entry}
-                      connection={connection}
-                      path={path}
-                      passphrase={passphrase}
-                    />
-                  );
-                  const details = (
-                    <span className="grid min-w-0 justify-items-center gap-1">
-                      <span
-                        className="line-clamp-2 wrap-anywhere text-sm leading-snug"
-                        title={entry.name}
-                      >
-                        {entry.name}
-                      </span>
-                      {!entry.directory && (
-                        <span className="text-xs text-muted-foreground tabular-nums">
-                          {formatFileSize(entry.size)}
-                        </span>
-                      )}
-                    </span>
-                  );
-                  return (
-                    <li key={path} className="relative min-w-0 pt-7">
-                      {selecting && <div className="absolute start-2 top-2">{itemCheckbox(entry, path)}</div>}
-                      <div className="absolute end-0 top-0">
-                        <FileActions entry={entry} path={path} onAction={handleAction} />
-                      </div>
-                      {entry.directory ? (
-                        <Link
-                          to={folderSearch(path, view)}
-                          className="flex h-full flex-col items-center gap-2 rounded-xl px-2 py-2 text-center hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                        >
-                          {visual}
-                          {details}
-                        </Link>
-                      ) : mediaPreviewType(entry) ? (
-                        <button
-                          type="button"
-                          className="flex h-full w-full flex-col items-center gap-2 rounded-xl px-2 py-2 text-center hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                          onClick={() => setAction({ kind: "preview", entry, path })}
-                        >
-                          {visual}
-                          {details}
-                        </button>
-                      ) : (
-                        <div className="flex h-full flex-col items-center gap-2 rounded-xl px-2 py-2 text-center">
-                          {visual}
-                          {details}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <div className="min-w-0 rounded-lg border">
-                <Table>
-                  <TableCaption className="sr-only">
-                    Folder contents
-                  </TableCaption>
-                  <TableHeader>
-                    <TableRow>
-                      {selecting && <TableHead scope="col" className="w-10"><span className="sr-only">Selection</span></TableHead>}
-                      <TableHead scope="col" className="px-3">
-                        Name
-                      </TableHead>
-                      <TableHead scope="col" className="px-3 text-end">
-                        Size
-                      </TableHead>
-                      <TableHead scope="col" className="w-12"><span className="sr-only">Actions</span></TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {items.map(({ entry, path }) => {
-                      const name = (
-                        <>
-                          <FileVisual entry={entry} compact />
-                          <span className="wrap-anywhere">{entry.name}</span>
-                        </>
-                      );
-                      return (
-                        <TableRow key={path}>
-                          {selecting && <TableCell className="ps-3">{itemCheckbox(entry, path)}</TableCell>}
-                          <TableHead
-                            scope="row"
-                            className="whitespace-normal px-3"
-                          >
-                            {entry.directory ? (
-                              <Link
-                                to={folderSearch(path, view)}
-                                className="flex min-h-11 items-center gap-2 rounded-sm py-2 hover:underline"
-                              >
-                                {name}
-                              </Link>
-                            ) : mediaPreviewType(entry) ? (
-                              <button type="button" className="flex min-h-11 items-center gap-2 py-2 text-start hover:underline" onClick={() => setAction({ kind: "preview", entry, path })}>
-                                {name}
-                              </button>
-                            ) : (
-                              <span className="flex min-h-11 items-center gap-2 py-2">
-                                {name}
-                              </span>
-                            )}
-                          </TableHead>
-                          <TableCell className="px-3 text-end text-muted-foreground tabular-nums">
-                            {entry.directory ? "—" : formatFileSize(entry.size)}
-                          </TableCell>
-                          <TableCell><FileActions entry={entry} path={path} onAction={handleAction} /></TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-            ))}
         </>
       )}
-      {action && (
+      {action?.kind === "info" && <FileInfoDialog {...action} storage={connection.name} onClose={() => setAction(undefined)} />}
+      {action && action.kind !== "info" && (
         <FileActionDialog
-          action={action}
+          action={{ ...action, kind: action.kind }}
           connectionId={connection.id}
           passphrase={passphrase}
           onClose={() => setAction(undefined)}
@@ -415,8 +210,7 @@ function BrowseFolder({ connection, folder, passphrase, setPassphrase }: {
       {deleteItems && (
         <DeleteItemsDialog
           items={deleteItems}
-          connectionId={connection.id}
-          passphrase={passphrase}
+          removeItem={(item) => deleteConnectionItem(item, connection.id, passphrase)}
           onClose={() => setDeleteItems(undefined)}
           onDeleted={refreshAfterDelete}
         />

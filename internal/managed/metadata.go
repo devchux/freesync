@@ -18,6 +18,7 @@ type metadata struct {
 	Drives          [][]string
 	Members         [][]string
 	Files           [][]string
+	FileCreation    map[string]int64 `json:",omitempty"`
 	Commits         [][]string
 	Accounts        [][]string
 	Owners          [][]string
@@ -60,6 +61,12 @@ func readMetadata(ctx context.Context, queries database.ManagedQueries) (metadat
 		return metadata{}, err
 	}
 	result.Files, err = readBackupRows(ctx, queries.AllManagedFiles, func(row database.ManagedFile) []string {
+		if row.Created != 0 {
+			if result.FileCreation == nil {
+				result.FileCreation = make(map[string]int64)
+			}
+			result.FileCreation[row.Revision] = row.Created
+		}
 		return []string{row.Drive, row.Path, row.Revision, decimal(row.Size), decimal(row.Modified)}
 	})
 	if err != nil {
@@ -165,7 +172,7 @@ func (m *metadata) insert(ctx context.Context, queries database.ManagedQueries) 
 		}},
 		{"files", m.Files, 5, func(row []string) error {
 			return insertBackupWithIntegers(row, func(size, modified int64) error {
-				return queries.InsertManagedFile(ctx, row[0], row[1], row[2], size, modified)
+				return queries.InsertManagedFile(ctx, row[0], row[1], row[2], size, modified, m.FileCreation[row[2]])
 			})
 		}},
 		{"history settings", m.HistorySettings, 3, func(row []string) error {

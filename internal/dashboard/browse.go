@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"net/http"
+	"path"
 	"time"
 
 	"github.com/devchux/freesync/internal/cache"
@@ -40,13 +41,18 @@ func (d *dashboardStorage) browse(w http.ResponseWriter, r *http.Request) {
 					disk.Close()
 				}
 				type entry struct {
-					Name      string `json:"name"`
-					Directory bool   `json:"directory"`
-					Size      int64  `json:"size"`
+					Name      string     `json:"name"`
+					Directory bool       `json:"directory"`
+					Size      int64      `json:"size"`
+					Modified  *time.Time `json:"modified,omitempty"`
 				}
 				result := make([]entry, 0, len(entries))
 				for _, item := range entries {
-					result = append(result, entry{item.Name, item.Directory, item.File.Size})
+					row := entry{Name: item.Name, Directory: item.Directory, Size: item.File.Size}
+					if modified := item.File.LastModified; !modified.IsZero() && (!item.Directory || item.File.Key == path.Join(input.Folder, item.Name)+"/") {
+						row.Modified = &modified
+					}
+					result = append(result, row)
 				}
 				dashboardJSON(w, http.StatusOK, result)
 				return

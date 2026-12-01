@@ -110,6 +110,7 @@ func mysqlsqlManagedFile(row mysqlsql.ManagedFile) ManagedFile {
 		Revision: string(row.Revision),
 		Size:     row.Size,
 		Modified: row.Modified,
+		Created:  row.Created,
 	}
 }
 func mysqlsqlManagedGrant(row mysqlsql.ManagedGrant) ManagedGrant {
@@ -337,14 +338,18 @@ func (q ManagedQueries) InsertManagedDrive(ctx context.Context, id string) error
 	}
 }
 
-func (q ManagedQueries) InsertManagedFile(ctx context.Context, drive string, path string, revision string, size int64, modified int64) error {
+func (q ManagedQueries) InsertManagedFile(ctx context.Context, drive string, path string, revision string, size int64, modified int64, creation ...int64) error {
+	var created int64
+	if len(creation) > 0 {
+		created = creation[0]
+	}
 	switch q.dialect {
 	case PostgreSQL:
-		return pgsql.New(q.db).InsertManagedFile(ctx, pgsql.InsertManagedFileParams{Drive: drive, Path: path, Revision: revision, Size: size, Modified: modified})
+		return pgsql.New(q.db).InsertManagedFile(ctx, pgsql.InsertManagedFileParams{Drive: drive, Path: path, Revision: revision, Size: size, Modified: modified, Created: created})
 	case MySQL:
-		return mysqlsql.New(q.db).InsertManagedFile(ctx, mysqlsql.InsertManagedFileParams{Drive: []byte(drive), Path: []byte(path), Revision: []byte(revision), Size: size, Modified: modified})
+		return mysqlsql.New(q.db).InsertManagedFile(ctx, mysqlsql.InsertManagedFileParams{Drive: []byte(drive), Path: []byte(path), Revision: []byte(revision), Size: size, Modified: modified, Created: created})
 	default:
-		return dbsql.New(q.db).InsertManagedFile(ctx, dbsql.InsertManagedFileParams{Drive: drive, Path: path, Revision: revision, Size: size, Modified: modified})
+		return dbsql.New(q.db).InsertManagedFile(ctx, dbsql.InsertManagedFileParams{Drive: drive, Path: path, Revision: revision, Size: size, Modified: modified, Created: created})
 	}
 }
 

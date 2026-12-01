@@ -27,6 +27,14 @@ func (s *Storage) ReadDir(ctx context.Context, directory string) ([]DriveEntry, 
 	if prefix != "" {
 		prefix += "/"
 	}
+	switch backend := s.backend.(type) {
+	case *storage.S3:
+		objects, err := backend.ListDirectory(ctx, prefix)
+		return DriveEntries(prefix, objects), err
+	case *storage.AzureBlob:
+		objects, err := backend.ListDirectory(ctx, prefix)
+		return DriveEntries(prefix, objects), err
+	}
 	objects, err := s.List(ctx, prefix)
 	if err != nil {
 		return nil, err
@@ -80,6 +88,12 @@ func (s *Storage) ReadRange(ctx context.Context, file storage.FileInfo, offset i
 		buffer = buffer[:remaining]
 	}
 	return s.backend.ReadRange(ctx, file, offset, buffer)
+}
+
+// RangeDownloads reports whether ordinary downloads can rely on byte ranges.
+func (s *Storage) RangeDownloads() bool {
+	_, cloudinary := s.backend.(*storage.Cloudinary)
+	return !cloudinary
 }
 
 func (s *Storage) Open(ctx context.Context, key string) (io.ReadCloser, error) {

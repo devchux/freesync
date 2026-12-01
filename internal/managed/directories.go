@@ -43,7 +43,8 @@ func (s *Server) mutateDirectory(r *http.Request, drive, key string) error {
 		if err := s.checkDirectoryDestination(r, drive, key); err != nil {
 			return err
 		}
-		return q.InsertManagedFile(ctx, drive, marker, revision, 0, time.Now().UnixNano())
+		now := time.Now().UnixNano()
+		return q.InsertManagedFile(ctx, drive, marker, revision, 0, now, now)
 	case http.MethodDelete:
 		if len(children) == 0 {
 			return sql.ErrNoRows
@@ -80,7 +81,7 @@ func (s *Server) mutateDirectory(r *http.Request, drive, key string) error {
 			if err := q.DeleteManagedFile(ctx, drive, child.Path); err != nil {
 				return err
 			}
-			if err := q.InsertManagedFile(ctx, drive, moved, child.Revision, child.Size, child.Modified); err != nil {
+			if err := q.InsertManagedFile(ctx, drive, moved, child.Revision, child.Size, child.Modified, child.Created); err != nil {
 				return err
 			}
 		}

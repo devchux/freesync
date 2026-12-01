@@ -15,15 +15,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/storage"
 	"github.com/winfsp/cgofuse/fuse"
 )
 
 type openFile struct {
-	info  storage.FileInfo
-	local *os.File
-	edit  *workingEdit
-	delta *writeDelta
+	pattern cache.ReadPattern
+	info    storage.FileInfo
+	local   *os.File
+	edit    *workingEdit
+	delta   *writeDelta
 }
 
 type workingEdit struct {
@@ -257,7 +259,7 @@ func (f *filesystem) release(handle uint64) int {
 	var handedOff, closed bool
 	var retained string
 	if file.edit != nil && file.edit.dirty && file.edit.writeErr == nil &&
-		(file.delta == nil || f.canPublishPatch(file.delta)) {
+		(file.delta == nil || f.canPublishPatch(file)) {
 		retained = file.local.Name()
 		_, err = f.queue.saveSnapshot(file.info.Key, file.edit.snapshot, func() (writeJob, error) {
 			return f.queue.takeDraft(file, &retained, &closed)
@@ -338,9 +340,16 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 	return fileStatus(err)
 }
 
-func (f *filesystem) canPublishPatch(delta *writeDelta) bool {
+func (f *filesystem) canPublishPatch(file *openFile) bool {
 	remote, ok := f.queue.remote.(patchWriter)
-	return ok && remote.PatchSupported() && delta.fitsPatch()
+	if !ok || !remote.PatchSupported() || !file.delta.fitsPatch() {
+		return false
+	}
+	if limits, ok := remote.(interface{ CanPatchSize(int64) bool }); ok {
+		info, err := file.local.Stat()
+		return err == nil && limits.CanPatchSize(info.Size())
+	}
+	return true
 }
 
 func (f *filesystem) snapshotDelta(file *openFile) (writeJob, error) {
@@ -348,7 +357,7 @@ func (f *filesystem) snapshotDelta(file *openFile) (writeJob, error) {
 	if err != nil {
 		return writeJob{}, err
 	}
-	if f.canPublishPatch(file.delta) {
+	if f.canPublishPatch(file) {
 		return f.queue.stage(file.info.Key, file.info.Revision, info, file.delta.clone(), func(body *os.File) error {
 			return file.delta.copyTo(body, file.local, info.Size())
 		})

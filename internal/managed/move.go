@@ -17,12 +17,12 @@ import (
 // paths where they were retired, and the source revision remains live.
 func (s *Server) moveFile(r *http.Request, drive, source string) error {
 	ctx := r.Context()
+	defer s.reclaim(ctx)
 	params := r.URL.Query()
 	destination, sourceRevision, revision := params.Get("destination"), params.Get("sourceRevision"), params.Get("revision")
 	if !validPath(destination) || destination == source || sourceRevision == "" || sourceRevision == "*" || revision == "*" {
 		return fs.ErrInvalid
 	}
-	defer s.reclaim(ctx)
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return err
@@ -62,7 +62,7 @@ func (s *Server) moveFile(r *http.Request, drive, source string) error {
 		return err
 	}
 	if revision == "" {
-		err = q.InsertManagedFile(ctx, drive, destination, from.Revision, from.Size, from.Modified)
+		err = q.InsertManagedFile(ctx, drive, destination, from.Revision, from.Size, from.Modified, from.Created)
 	} else {
 		err = q.UpdateManagedFile(ctx, from.Revision, from.Size, from.Modified, drive, destination)
 	}

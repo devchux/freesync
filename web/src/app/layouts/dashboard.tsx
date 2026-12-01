@@ -4,10 +4,12 @@ import mark from "@/assets/mark/black.png";
 
 export function DashboardLayout({
   navigation,
+  sidebarFooter,
   title,
   children,
 }: {
   navigation?: ReactNode;
+  sidebarFooter?: ReactNode;
   title?: string;
   children: ReactNode;
 }) {
@@ -25,6 +27,7 @@ export function DashboardLayout({
             {navigation}
           </nav>
         )}
+        {sidebarFooter && <div className="mt-auto">{sidebarFooter}</div>}
       </aside>
       <div className="dashboard-workspace">
         <header className="dashboard-topbar">{title ?? "Dashboard"}</header>

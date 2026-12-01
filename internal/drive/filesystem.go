@@ -14,7 +14,6 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -33,34 +32,45 @@ type driveReader interface {
 	ReadRange(context.Context, storage.FileInfo, int64, []byte) (int, error)
 }
 
-type rangeKey struct {
-	file   storage.FileInfo
-	offset int64
-	size   int
-}
-
 type filesystem struct {
 	fuse.FileSystemBase
-	store       driveReader
-	directories *cache.Cache[string, []service.DriveEntry]
-	recentDirs  *cache.Cache[string, []service.DriveEntry]
-	metadata    *cache.Cache[string, storage.FileInfo]
-	data        *cache.Cache[rangeKey, []byte]
-	mu          sync.Mutex
-	next        uint64
-	open        map[uint64]*openFile
-	queue       *writeQueue
-	mutations   sync.Mutex
-	writers     map[string]*openFile
-	stopWrites  func()
-	onMount     func()
+	store        driveReader
+	directories  *cache.Cache[string, []service.DriveEntry]
+	recentDirs   *cache.Cache[string, []service.DriveEntry]
+	metadata     *cache.Cache[string, storage.FileInfo]
+	reader       *cache.Reader
+	disk         *cache.Disk
+	metadataTTL  time.Duration
+	catalogMu    sync.Mutex
+	catalogEpoch uint64
+	mu           sync.Mutex
+	next         uint64
+	open         map[uint64]*openFile
+	queue        *writeQueue
+	mutations    sync.Mutex
+	writers      map[string]*openFile
+	stopWrites   func()
+	onMount      func()
 }
 
 func mount(ctx context.Context, store MountStorage, location, options, runtimeName string, writes *WriteConfig, cacheConfig cache.Config, ready func(string)) (err error) {
 	files := &filesystem{store: store, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
 	files.directories = cache.New[string, []service.DriveEntry](cacheConfig.MetadataTTL, 64)
 	files.metadata = cache.New[string, storage.FileInfo](cacheConfig.MetadataTTL, 1024)
-	files.data = cache.New[rangeKey, []byte](cacheConfig.DataTTL, 128)
+	files.metadataTTL = cacheConfig.MetadataTTL
+	if cacheConfig.DiskPath != "" {
+		disk, err := cache.OpenDisk(cacheConfig.DiskPath)
+		if err != nil {
+			log.Printf("Open mount cache: %v", err)
+		} else {
+			files.disk = disk
+			defer disk.Close()
+		}
+	}
+	lifetime, cancelReads := context.WithCancel(ctx)
+	defer cancelReads()
+	files.reader = cache.NewReader(lifetime, store, files.disk, cacheConfig.DataTTL)
+
 	if runtime.GOOS == "windows" {
 		options += ",FileInfoTimeout=0,DirInfoTimeout=0"
 	} else {
@@ -128,6 +138,12 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 }
 
 func (f *filesystem) refresh() {
+	f.catalogMu.Lock()
+	defer f.catalogMu.Unlock()
+	f.catalogEpoch++
+	if f.disk != nil {
+		f.disk.Clear()
+	}
 	for _, listings := range []*cache.Cache[string, []service.DriveEntry]{f.directories, f.recentDirs} {
 		if listings != nil {
 			listings.Clear()
@@ -136,8 +152,8 @@ func (f *filesystem) refresh() {
 	if f.metadata != nil {
 		f.metadata.Clear()
 	}
-	if f.data != nil {
-		f.data.Clear()
+	if f.reader != nil {
+		f.reader.Clear()
 	}
 }
 
@@ -146,6 +162,9 @@ func (f *filesystem) invalidateWrite(job writeJob) {
 		f.refresh()
 		return
 	}
+	f.catalogMu.Lock()
+	defer f.catalogMu.Unlock()
+	f.catalogEpoch++
 	for _, key := range []string{job.Key, job.Source} {
 		if key == "" {
 			continue
@@ -153,6 +172,11 @@ func (f *filesystem) invalidateWrite(job writeJob) {
 		f.directories.Delete(parentKey(key))
 		f.recentDirs.Delete(parentKey(key))
 		f.metadata.Delete(key)
+		if f.disk != nil {
+			f.disk.DeleteMetadata("file:" + key)
+			f.disk.DeleteMetadata("dir:" + parentKey(key))
+			f.disk.DeleteMetadata("dir:" + key)
+		}
 		if job.Directory {
 			f.directories.Delete(key)
 			f.recentDirs.Delete(key)
@@ -175,8 +199,34 @@ func (f *filesystem) readDirectory(ctx context.Context, dir string) ([]service.D
 		return f.readRecentDirectory(ctx, dir)
 	}
 	return f.directories.Load(dir, func() ([]service.DriveEntry, error) {
-		return f.store.ReadDir(ctx, dir)
+		return catalogLoad(ctx, f, "dir:"+dir, func() ([]service.DriveEntry, error) {
+			return f.store.ReadDir(ctx, dir)
+		})
 	})
+}
+
+func catalogLoad[V any](ctx context.Context, f *filesystem, key string, fetch func() (V, error)) (V, error) {
+	if f.disk == nil || f.metadataTTL <= 0 {
+		return fetch()
+	}
+	f.catalogMu.Lock()
+	epoch := f.catalogEpoch
+	var value V
+	hit := f.disk.Metadata(ctx, key, f.metadataTTL, &value)
+	f.catalogMu.Unlock()
+	if hit {
+		return value, nil
+	}
+	checked := time.Now()
+	value, err := fetch()
+	if err == nil {
+		f.catalogMu.Lock()
+		if f.catalogEpoch == epoch {
+			f.disk.PutMetadata(ctx, key, checked, value)
+		}
+		f.catalogMu.Unlock()
+	}
+	return value, err
 }
 
 func (f *filesystem) readRecentDirectory(ctx context.Context, dir string) ([]service.DriveEntry, error) {
@@ -483,7 +533,9 @@ func (f *filesystem) Open(name string, flags int) (int, uint64) {
 		}
 	}
 	file, err := f.metadata.Load(entry.File.Key, func() (storage.FileInfo, error) {
-		return f.store.Stat(ctx, entry.File.Key)
+		return catalogLoad(ctx, f, "file:"+entry.File.Key, func() (storage.FileInfo, error) {
+			return f.store.Stat(ctx, entry.File.Key)
+		})
 	})
 	if err != nil {
 		return fileStatus(err), 0
@@ -520,18 +572,16 @@ func (f *filesystem) Read(_ string, buffer []byte, offset int64, handle uint64) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if f.data.Enabled() && len(buffer) <= 256<<10 {
-		key := rangeKey{file: file.info, offset: offset, size: len(buffer)}
-		data, err := f.data.Load(key, func() ([]byte, error) {
-			n, err := f.store.ReadRange(ctx, file.info, offset, buffer)
-			return slices.Clone(buffer[:n]), err
-		})
-		if err != nil {
-			return fileStatus(err)
-		}
-		return copy(buffer, data)
+	var n int
+	var err error
+	if f.reader != nil {
+		n, err = f.reader.Read(ctx, file.info, &file.pattern, offset, buffer)
+	} else {
+		n, err = f.store.ReadRange(ctx, file.info, offset, buffer)
 	}
-	n, err := f.store.ReadRange(ctx, file.info, offset, buffer)
+	if errors.Is(err, storage.ErrFileChanged) {
+		f.invalidateWrite(writeJob{Key: file.info.Key})
+	}
 	if err != nil {
 		return fileStatus(err)
 	}

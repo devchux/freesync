@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/devchux/freesync/internal/database/mysql/mysqlsql"
 	"github.com/devchux/freesync/internal/database/postgres/pgsql"
@@ -109,6 +110,7 @@ func mysqlsqlManagedFile(row mysqlsql.ManagedFile) ManagedFile {
 		Revision: string(row.Revision),
 		Size:     row.Size,
 		Modified: row.Modified,
+		Created:  row.Created,
 	}
 }
 func mysqlsqlManagedGrant(row mysqlsql.ManagedGrant) ManagedGrant {
@@ -336,14 +338,18 @@ func (q ManagedQueries) InsertManagedDrive(ctx context.Context, id string) error
 	}
 }
 
-func (q ManagedQueries) InsertManagedFile(ctx context.Context, drive string, path string, revision string, size int64, modified int64) error {
+func (q ManagedQueries) InsertManagedFile(ctx context.Context, drive string, path string, revision string, size int64, modified int64, creation ...int64) error {
+	var created int64
+	if len(creation) > 0 {
+		created = creation[0]
+	}
 	switch q.dialect {
 	case PostgreSQL:
-		return pgsql.New(q.db).InsertManagedFile(ctx, pgsql.InsertManagedFileParams{Drive: drive, Path: path, Revision: revision, Size: size, Modified: modified})
+		return pgsql.New(q.db).InsertManagedFile(ctx, pgsql.InsertManagedFileParams{Drive: drive, Path: path, Revision: revision, Size: size, Modified: modified, Created: created})
 	case MySQL:
-		return mysqlsql.New(q.db).InsertManagedFile(ctx, mysqlsql.InsertManagedFileParams{Drive: []byte(drive), Path: []byte(path), Revision: []byte(revision), Size: size, Modified: modified})
+		return mysqlsql.New(q.db).InsertManagedFile(ctx, mysqlsql.InsertManagedFileParams{Drive: []byte(drive), Path: []byte(path), Revision: []byte(revision), Size: size, Modified: modified, Created: created})
 	default:
-		return dbsql.New(q.db).InsertManagedFile(ctx, dbsql.InsertManagedFileParams{Drive: drive, Path: path, Revision: revision, Size: size, Modified: modified})
+		return dbsql.New(q.db).InsertManagedFile(ctx, dbsql.InsertManagedFileParams{Drive: drive, Path: path, Revision: revision, Size: size, Modified: modified, Created: created})
 	}
 }
 
@@ -564,4 +570,91 @@ func (q ManagedQueries) UpdateManagedGrantAccess(ctx context.Context, writable i
 	default:
 		return dbsql.New(q.db).UpdateManagedGrantAccess(ctx, dbsql.UpdateManagedGrantAccessParams{Writable: writable, Drive: drive, AccountID: accountID})
 	}
+}
+
+// ReplaceManagedRevision checks the old revision in the modifying statement.
+func (q ManagedQueries) ReplaceManagedRevision(ctx context.Context, drive, path, expected, next string, size, modified int64) error {
+	var result sql.Result
+	var err error
+	switch q.dialect {
+	case PostgreSQL:
+		if next == "" {
+			result, err = q.db.ExecContext(ctx, "DELETE FROM managed_files WHERE drive = $1 AND path = $2 AND revision = $3", drive, path, expected)
+		} else {
+			result, err = q.db.ExecContext(ctx, "UPDATE managed_files SET revision = $1, size = $2, modified = $3 WHERE drive = $4 AND path = $5 AND revision = $6", next, size, modified, drive, path, expected)
+		}
+	default:
+		if next == "" {
+			result, err = q.db.ExecContext(ctx, "DELETE FROM managed_files WHERE drive = ? AND path = ? AND revision = ?", drive, path, expected)
+		} else {
+			result, err = q.db.ExecContext(ctx, "UPDATE managed_files SET revision = ?, size = ?, modified = ? WHERE drive = ? AND path = ? AND revision = ?", next, size, modified, drive, path, expected)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err == nil && rows == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+// ManagedFilePage seeks to a path using the same byte ordering used by the mount.
+func (q ManagedQueries) ManagedFilePage(ctx context.Context, drive, lower, upper string) ([]ManagedFile, error) {
+	const query = "SELECT drive, path, revision, size, modified FROM managed_files WHERE drive = ? AND path >= ? AND path < ? ORDER BY path LIMIT 64"
+	var rows *sql.Rows
+	var err error
+	switch q.dialect {
+	case PostgreSQL:
+		rows, err = q.db.QueryContext(ctx, `SELECT drive, path, revision, size, modified FROM managed_files
+			WHERE drive = $1 AND path COLLATE "C" >= $2 AND path COLLATE "C" < $3 ORDER BY path COLLATE "C" LIMIT 64`, drive, lower, upper)
+	case MySQL:
+		rows, err = q.db.QueryContext(ctx, query, []byte(drive), []byte(lower), []byte(upper))
+	default:
+		rows, err = q.db.QueryContext(ctx, query, drive, lower, upper)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	files := make([]ManagedFile, 0, 64)
+	for rows.Next() {
+		var file ManagedFile
+		if err := rows.Scan(&file.Drive, &file.Path, &file.Revision, &file.Size, &file.Modified); err != nil {
+			return nil, err
+		}
+		files = append(files, file)
+	}
+	return files, rows.Err()
+}
+
+// ManagedRevisionRange returns all current and retained revisions in a key range.
+func (q ManagedQueries) ManagedRevisionRange(ctx context.Context, lower, upper string) ([]string, error) {
+	var rows *sql.Rows
+	var err error
+	const query = `SELECT revision FROM managed_files WHERE revision >= ? AND revision < ?
+		UNION SELECT revision FROM managed_versions WHERE revision >= ? AND revision < ?`
+	switch q.dialect {
+	case PostgreSQL:
+		rows, err = q.db.QueryContext(ctx, `SELECT revision FROM managed_files WHERE revision COLLATE "C" >= $1 AND revision COLLATE "C" < $2
+			UNION SELECT revision FROM managed_versions WHERE revision COLLATE "C" >= $1 AND revision COLLATE "C" < $2`, lower, upper)
+	case MySQL:
+		rows, err = q.db.QueryContext(ctx, query, []byte(lower), []byte(upper), []byte(lower), []byte(upper))
+	default:
+		rows, err = q.db.QueryContext(ctx, query, lower, upper, lower, upper)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var revisions []string
+	for rows.Next() {
+		var revision string
+		if err := rows.Scan(&revision); err != nil {
+			return nil, err
+		}
+		revisions = append(revisions, revision)
+	}
+	return revisions, rows.Err()
 }

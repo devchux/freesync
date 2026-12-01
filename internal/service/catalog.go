@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"github.com/devchux/freesync/internal/database"
 	"github.com/devchux/freesync/internal/database/mysql/mysqlsql"
@@ -11,9 +12,10 @@ import (
 )
 
 type CatalogEntry struct {
-	Path      string `json:"path"`
-	Directory bool   `json:"directory"`
-	Size      int64  `json:"size"`
+	Path      string     `json:"path"`
+	Directory bool       `json:"directory"`
+	Size      int64      `json:"size"`
+	Modified  *time.Time `json:"modified,omitempty"`
 }
 
 type Catalog struct {
@@ -47,7 +49,7 @@ func (c *Catalog) ReplaceEntries(ctx context.Context, folder string, entries []C
 		deleteEntries = queries.DeleteCatalogEntries
 		insertEntry = func(ctx context.Context, row dbsql.InsertCatalogEntryParams) error {
 			return queries.InsertCatalogEntry(ctx, mysqlsql.InsertCatalogEntryParams{
-				Folder: []byte(row.Folder), Path: []byte(row.Path), Directory: row.Directory, Size: row.Size,
+				Folder: []byte(row.Folder), Path: []byte(row.Path), Directory: row.Directory, Size: row.Size, Modified: row.Modified,
 			})
 		}
 	default:
@@ -60,8 +62,12 @@ func (c *Catalog) ReplaceEntries(ctx context.Context, folder string, entries []C
 		return err
 	}
 	for _, entry := range entries {
+		var modified int64
+		if entry.Modified != nil {
+			modified = entry.Modified.UnixNano()
+		}
 		if err := insertEntry(ctx, dbsql.InsertCatalogEntryParams{
-			Folder: folder, Path: entry.Path, Directory: entry.Directory, Size: entry.Size,
+			Folder: folder, Path: entry.Path, Directory: entry.Directory, Size: entry.Size, Modified: modified,
 		}); err != nil {
 			return err
 		}

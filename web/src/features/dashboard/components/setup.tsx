@@ -1,3 +1,4 @@
+import { Save } from "lucide-react";
 import { useState } from "react";
 import { useForm, useWatch, type SubmitHandler } from "react-hook-form";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -138,6 +139,7 @@ export function DirectStorageSetup({ onSaved }: { onSaved: () => void }) {
           </Alert>
         )}
         <Button type="submit" className="self-start">
+          <Save aria-hidden="true" data-icon="inline-start" />
           {isSubmitting ? "Checking and saving…" : "Save connection"}
         </Button>
       </fieldset>

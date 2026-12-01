@@ -7,6 +7,7 @@ import (
 
 // Config controls the lifetime of mount-local file data and directory listings.
 type Config struct {
+	DiskPath    string
 	DataTTL     time.Duration
 	MetadataTTL time.Duration
 }
@@ -14,6 +15,7 @@ type Config struct {
 type cacheEntry[V any] struct {
 	value V
 	until time.Time
+	used  uint64
 }
 
 type Cache[K comparable, V any] struct {
@@ -21,6 +23,7 @@ type Cache[K comparable, V any] struct {
 	ttl        time.Duration
 	limit      int
 	generation uint64
+	access     uint64
 	entries    map[K]cacheEntry[V]
 }
 
@@ -56,11 +59,15 @@ func (c *Cache[K, V]) Load(key K, fetch func() (V, error)) (V, error) {
 	}
 	c.mu.Lock()
 	entry, found := c.entries[key]
-	generation := c.generation
-	c.mu.Unlock()
 	if found && time.Now().Before(entry.until) {
+		c.access++
+		entry.used = c.access
+		c.entries[key] = entry
+		c.mu.Unlock()
 		return entry.value, nil
 	}
+	generation := c.generation
+	c.mu.Unlock()
 
 	value, err := fetch()
 	if err != nil {
@@ -68,11 +75,27 @@ func (c *Cache[K, V]) Load(key K, fetch func() (V, error)) (V, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if generation == c.generation {
-		if c.entries == nil || len(c.entries) >= c.limit {
+	if generation == c.generation && c.limit > 0 {
+		if c.entries == nil {
 			c.entries = make(map[K]cacheEntry[V])
 		}
-		c.entries[key] = cacheEntry[V]{value: value, until: time.Now().Add(c.ttl)}
+		now := time.Now()
+		if _, exists := c.entries[key]; !exists && len(c.entries) >= c.limit {
+			var evict K
+			oldest := c.access + 1
+			for candidate, entry := range c.entries {
+				if !now.Before(entry.until) {
+					evict = candidate
+					break
+				}
+				if entry.used < oldest {
+					evict, oldest = candidate, entry.used
+				}
+			}
+			delete(c.entries, evict)
+		}
+		c.access++
+		c.entries[key] = cacheEntry[V]{value: value, until: now.Add(c.ttl), used: c.access}
 	}
 	return value, nil
 }

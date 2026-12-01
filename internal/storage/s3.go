@@ -215,15 +215,28 @@ func (s *S3) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 
 // List returns all objects whose keys start with prefix.
 func (s *S3) List(ctx context.Context, prefix string) ([]Object, error) {
+	return s.list(ctx, prefix, nil)
+}
+
+// ListDirectory returns objects and common prefixes immediately below prefix.
+func (s *S3) ListDirectory(ctx context.Context, prefix string) ([]Object, error) {
+	return s.list(ctx, prefix, aws.String("/"))
+}
+
+func (s *S3) list(ctx context.Context, prefix string, delimiter *string) ([]Object, error) {
 	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
-		Bucket: aws.String(s.bucket),
-		Prefix: aws.String(prefix),
+		Bucket:    aws.String(s.bucket),
+		Prefix:    aws.String(prefix),
+		Delimiter: delimiter,
 	})
 	objects := make([]Object, 0)
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("list S3 objects with prefix %q: %w", prefix, err)
+		}
+		for _, child := range page.CommonPrefixes {
+			objects = append(objects, Object{Key: aws.ToString(child.Prefix)})
 		}
 		for _, object := range page.Contents {
 			objects = append(objects, Object{

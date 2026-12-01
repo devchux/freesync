@@ -1,3 +1,4 @@
+import { ArchiveRestore, ChevronDown, Download, ExternalLink, KeyRound, Share2, Unplug } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -129,8 +130,8 @@ export function HostPage({ connections, restoring = false }: { connections: Save
               <p className="text-sm text-muted-foreground">Shared drives are available on this computer. Set up an HTTPS reverse proxy and a sharing address to let people join from elsewhere.</p>
             )}
             <div className="flex flex-wrap gap-3">
-              <a href={host.data?.localUrl || host.data?.publicUrl} className={buttonVariants()}>Open shared drives</a>
-              <Button type="button" variant="outline" onClick={() => void stop()}>Disable sharing</Button>
+              <a href={host.data?.localUrl || host.data?.publicUrl} className={buttonVariants()}><ExternalLink aria-hidden="true" data-icon="inline-start" /> Open shared drives</a>
+              <Button type="button" variant="outline" onClick={() => void stop()}><Unplug aria-hidden="true" data-icon="inline-start" /> Disable sharing</Button>
             </div>
           </section>
           <section className="grid gap-3 rounded-xl border p-4 sm:p-5">
@@ -138,9 +139,10 @@ export function HostPage({ connections, restoring = false }: { connections: Save
             <p className="text-sm text-muted-foreground">A backup includes every shared drive. For CLI backups, generate a token. Generating a token replaces the previous one.</p>
             <div className="flex flex-wrap gap-3">
               <form action={`${LOCAL_API}/host/backup`} method="post">
-                <Button type="submit" variant="outline">Download backup</Button>
+                <Button type="submit" variant="outline"><Download aria-hidden="true" data-icon="inline-start" /> Download backup</Button>
               </form>
               <Button type="button" variant="outline" disabled={pending} onClick={() => void downloadBackupToken()}>
+                <KeyRound aria-hidden="true" data-icon="inline-start" />
                 Generate backup token
               </Button>
             </div>
@@ -182,10 +184,11 @@ export function HostPage({ connections, restoring = false }: { connections: Save
                 <p className="text-sm text-muted-foreground">Enter the HTTPS address of your reverse proxy if people will join from another computer.</p>
               </Field>
             )}
-            <details key={restoring ? "restore" : "sharing"} open={restoring || undefined} className="rounded-lg border px-4"
+            <details key={restoring ? "restore" : "sharing"} open={restoring || undefined} className="group rounded-lg border px-4"
               onInvalidCapture={(event) => { event.currentTarget.open = true; }}>
-              <summary className="min-h-11 cursor-pointer py-2.5 text-sm font-medium">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 py-2.5 text-sm font-medium [&::-webkit-details-marker]:hidden">
                 {restoring ? "Database destination" : "Advanced settings"}
+                <ChevronDown aria-hidden="true" className="size-4 shrink-0 motion-safe:transition-transform group-open:rotate-180" />
               </summary>
               <div className="grid gap-4 pb-4">
                 <Field>
@@ -210,7 +213,7 @@ export function HostPage({ connections, restoring = false }: { connections: Save
                 )}
               </div>
             </details>
-            <Button className="justify-self-start" type="submit">{restoring ? "Restore backup" : "Enable sharing"}</Button>
+            <Button className="justify-self-start" type="submit">{restoring ? <ArchiveRestore aria-hidden="true" data-icon="inline-start" /> : <Share2 aria-hidden="true" data-icon="inline-start" />} {restoring ? "Restore backup" : "Enable sharing"}</Button>
           </fieldset>
         </form>
       )}

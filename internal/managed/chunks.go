@@ -116,8 +116,14 @@ func (read readAtFunc) ReadAt(buffer []byte, offset int64) (int, error) {
 	return read(buffer, offset)
 }
 
-// reclaimChunks runs under the same write lock as publication. It first
-// resolves every live manifest and only then removes unreferenced chunks.
+// chunkSweep caches reference counts for immutable manifests. The server
+// rebuilds the index after restart before deleting the first shard.
+type chunkSweep struct {
+	shard      int
+	revisions  map[string][]string
+	references map[string]int
+}
+
 func (s *Server) reclaimChunks(ctx context.Context) error {
 	lister, ok := s.Contents.(interface {
 		List(context.Context, string) ([]storage.Object, error)
@@ -125,48 +131,73 @@ func (s *Server) reclaimChunks(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	objects, err := lister.List(ctx, chunkObjectPrefix)
-	if err != nil || len(objects) == 0 {
-		return err
-	}
-	q := s.queries()
-	files, err := q.AllManagedFiles(ctx)
+	// Increment the terminal '-' to get the exclusive upper bound.
+	upper := strings.TrimSuffix(chunkRevisionPrefix, "-") + "."
+	revisions, err := s.queries().ManagedRevisionRange(ctx, chunkRevisionPrefix, upper)
 	if err != nil {
 		return err
 	}
-	versions, err := q.AllManagedVersions(ctx)
-	if err != nil {
-		return err
+	live := make(map[string]struct{}, len(revisions))
+	for _, revision := range revisions {
+		if strings.HasPrefix(revision, chunkRevisionPrefix) {
+			live[revision] = struct{}{}
+		}
 	}
-	revisions := make(map[string]struct{})
-	for _, file := range files {
-		revisions[file.Revision] = struct{}{}
+	index := &s.chunkSweep
+	if index.revisions == nil {
+		index.revisions = make(map[string][]string)
+		index.references = make(map[string]int)
 	}
-	for _, version := range versions {
-		revisions[version.Revision] = struct{}{}
+	for revision, keys := range index.revisions {
+		if _, ok := live[revision]; ok {
+			continue
+		}
+		delete(index.revisions, revision)
+		for _, key := range keys {
+			index.references[key]--
+			if index.references[key] == 0 {
+				delete(index.references, key)
+			}
+		}
 	}
-	live := make(map[string]struct{})
-	for revision := range revisions {
-		if !strings.HasPrefix(revision, chunkRevisionPrefix) {
+	for revision := range live {
+		if _, ok := index.revisions[revision]; ok {
 			continue
 		}
 		manifest, err := loadManifest(ctx, s.Contents, revision)
 		if err != nil {
 			return err
 		}
+		keys := make([]string, 0, len(manifest.Chunks))
 		for _, chunk := range manifest.Chunks {
-			live[chunkKey(chunk)] = struct{}{}
+			key := chunkKey(chunk)
+			keys = append(keys, key)
+			index.references[key]++
 		}
+		index.revisions[revision] = keys
 	}
+	// Partition by the first hexadecimal digit to spread provider listing and
+	// deletion across maintenance cycles, including uploads that died mid-stream.
+	const shards = "0123456789abcdef"
+	prefix := chunkObjectPrefix + shards[index.shard:index.shard+1]
+	objects, err := lister.List(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	const deleteLimit = 128
+	deleted := 0
 	for _, object := range objects {
-		if !strings.HasPrefix(object.Key, chunkObjectPrefix) {
+		if !strings.HasPrefix(object.Key, prefix) || index.references[object.Key] != 0 {
 			continue
 		}
-		if _, referenced := live[object.Key]; !referenced {
-			if err := s.Contents.Delete(ctx, object.Key); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
+		if deleted == deleteLimit {
+			return nil // Continue this shard on the next scheduled pass.
 		}
+		if err := s.Contents.Delete(ctx, object.Key); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		deleted++
 	}
+	index.shard = (index.shard + 1) % len(shards)
 	return nil
 }

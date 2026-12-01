@@ -88,3 +88,35 @@ func TestCompatibleEndpointMultipartMoveConditions(t *testing.T) {
 		t.Fatalf("copied only %d parts", parts)
 	}
 }
+
+func TestS3DirectoryListingFollowsContinuationWithDelimiter(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("prefix") != "docs/" || query.Get("delimiter") != "/" {
+			t.Errorf("unexpected directory query %s", query.Encode())
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		switch query.Get("continuation-token") {
+		case "":
+			_, _ = w.Write([]byte("<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken><CommonPrefixes><Prefix>docs/sub/</Prefix></CommonPrefixes></ListBucketResult>"))
+		case "next":
+			_, _ = w.Write([]byte("<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>docs/file</Key><Size>42</Size></Contents></ListBucketResult>"))
+		default:
+			t.Errorf("unexpected continuation query %s", query.Encode())
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	store, err := NewS3(t.Context(), "bucket", server.URL, "custom-region",
+		aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects, err := store.ListDirectory(t.Context(), "docs/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objects) != 2 || objects[0].Key != "docs/sub/" || objects[1].Key != "docs/file" || objects[1].Size != 42 {
+		t.Fatalf("directory objects = %#v", objects)
+	}
+}

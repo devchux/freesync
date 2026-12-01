@@ -53,3 +53,22 @@ func TestMountCacheReusesOnlyUnexpiredEntries(t *testing.T) {
 		t.Fatalf("disabled cache load = %d with %d fetches", got, calls)
 	}
 }
+
+func TestMountCacheEvictsLeastRecentlyUsedEntry(t *testing.T) {
+	cache := New[string, int](time.Minute, 2)
+	calls := 0
+	fetch := func() (int, error) {
+		calls++
+		return calls, nil
+	}
+	_, _ = cache.Load("first", fetch)
+	_, _ = cache.Load("second", fetch)
+	_, _ = cache.Load("first", fetch)
+	_, _ = cache.Load("third", fetch)
+	if got, _ := cache.Load("first", fetch); got != 1 {
+		t.Fatalf("recently accessed entry = %d, want 1", got)
+	}
+	if got, _ := cache.Load("second", fetch); got != 4 {
+		t.Fatalf("evicted entry after reload = %d, want 4", got)
+	}
+}

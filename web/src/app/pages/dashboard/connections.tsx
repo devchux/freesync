@@ -1,3 +1,4 @@
+import { Plus } from "lucide-react";
 import { ROUTES } from "@/utils/constants";
 import { ArrowLeft } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -21,6 +22,7 @@ export function StorageConnectionsPage({
           <p>Browse or mount your connected buckets and other storage.</p>
         </div>
         <Link to={ROUTES.addStorage} className={buttonVariants()}>
+          <Plus aria-hidden="true" data-icon="inline-start" />
           Add storage
         </Link>
       </header>

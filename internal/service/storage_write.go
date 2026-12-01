@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 
+	"github.com/devchux/freesync/internal/chunks"
 	"github.com/devchux/freesync/internal/storage"
 )
 
@@ -99,4 +100,35 @@ func (s *Storage) FinishCopyMove(ctx context.Context, source, sourceRevision, de
 		return err
 	}
 	return s.CommitDelete(ctx, source, sourceRevision)
+}
+
+type conditionalPatcher interface {
+	PatchSupported() bool
+	CanPatchSize(int64) bool
+	PutPatch(context.Context, string, string, string, chunks.Patch) error
+}
+
+func (s *Storage) PatchSupported() bool {
+	p, ok := s.backend.(conditionalPatcher)
+	return ok && p.PatchSupported()
+}
+
+func (s *Storage) CanPatchSize(size int64) bool {
+	p, ok := s.backend.(conditionalPatcher)
+	return ok && p.CanPatchSize(size)
+}
+
+func (s *Storage) CommitPatch(ctx context.Context, key, revision, id string, patch chunks.Patch) error {
+	p, ok := s.backend.(conditionalPatcher)
+	if !ok || !p.PatchSupported() || id == "" {
+		return fs.ErrPermission
+	}
+	if s.hasCommit(ctx, key, id) {
+		return nil
+	}
+	err := p.PutPatch(ctx, key, revision, id, patch)
+	if errors.Is(err, storage.ErrFileChanged) && s.hasCommit(ctx, key, id) {
+		return nil
+	}
+	return err
 }

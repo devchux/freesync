@@ -120,7 +120,7 @@ func (q *Queries) AllManagedDrives(ctx context.Context) ([][]byte, error) {
 }
 
 const allManagedFiles = `-- name: AllManagedFiles :many
-SELECT drive, path, revision, size, modified FROM managed_files
+SELECT drive, path, revision, size, modified, created FROM managed_files
 `
 
 func (q *Queries) AllManagedFiles(ctx context.Context) ([]ManagedFile, error) {
@@ -138,6 +138,7 @@ func (q *Queries) AllManagedFiles(ctx context.Context) ([]ManagedFile, error) {
 			&i.Revision,
 			&i.Size,
 			&i.Modified,
+			&i.Created,
 		); err != nil {
 			return nil, err
 		}
@@ -368,8 +369,8 @@ func (q *Queries) InsertManagedDrive(ctx context.Context, id []byte) error {
 }
 
 const insertManagedFile = `-- name: InsertManagedFile :exec
-INSERT INTO managed_files (drive, path, revision, size, modified)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO managed_files (drive, path, revision, size, modified, created)
+VALUES (?, ?, ?, ?, ?, ?)
 `
 
 type InsertManagedFileParams struct {
@@ -378,6 +379,7 @@ type InsertManagedFileParams struct {
 	Revision []byte
 	Size     int64
 	Modified int64
+	Created  int64
 }
 
 func (q *Queries) InsertManagedFile(ctx context.Context, arg InsertManagedFileParams) error {
@@ -387,6 +389,7 @@ func (q *Queries) InsertManagedFile(ctx context.Context, arg InsertManagedFilePa
 		arg.Revision,
 		arg.Size,
 		arg.Modified,
+		arg.Created,
 	)
 	return err
 }
@@ -595,7 +598,7 @@ func (q *Queries) ManagedDriveOwner(ctx context.Context, drive []byte) ([]byte, 
 }
 
 const managedFileByPath = `-- name: ManagedFileByPath :one
-SELECT drive, path, revision, size, modified FROM managed_files WHERE drive = ? AND path = ?
+SELECT drive, path, revision, size, modified, created FROM managed_files WHERE drive = ? AND path = ?
 `
 
 type ManagedFileByPathParams struct {
@@ -612,6 +615,7 @@ func (q *Queries) ManagedFileByPath(ctx context.Context, arg ManagedFileByPathPa
 		&i.Revision,
 		&i.Size,
 		&i.Modified,
+		&i.Created,
 	)
 	return i, err
 }

@@ -62,6 +62,7 @@ func (d *dashboardStorage) mountAuthorized(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Couldn’t access this drive. Check its name and accept any pending invitation", http.StatusForbidden)
 		return
 	}
+	spool := config.ManagedQueuePath(d.dir, server, name, account.ID)
 	var writes *drive.WriteConfig
 	if writable {
 		if !client.WritableMount() {
@@ -74,7 +75,6 @@ func (d *dashboardStorage) mountAuthorized(w http.ResponseWriter, r *http.Reques
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		spool := config.ManagedQueuePath(d.dir, server, name, account.ID)
 		if db.Type == database.SQLite && db.Address == "" {
 			db.Address = filepath.Join(spool, "queue.sqlite")
 		}
@@ -84,7 +84,7 @@ func (d *dashboardStorage) mountAuthorized(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusRequestTimeout)
 		return
 	}
-	d.launchMount(mountCtx, client, writes, "")
+	d.launchMount(mountCtx, client, writes, "", filepath.Join(spool, "read-cache.sqlite"))
 	started = true
 	w.WriteHeader(http.StatusAccepted)
 }

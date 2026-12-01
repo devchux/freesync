@@ -1,3 +1,4 @@
+import { ArrowRight } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -123,6 +124,7 @@ export function SharedMountPage() {
             computer
           </label>
           <Button className="justify-self-start" type="submit">
+            <ArrowRight aria-hidden="true" data-icon="inline-start" />
             {pending ? "Connecting…" : "Continue to authorization"}
           </Button>
         </fieldset>

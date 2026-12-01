@@ -161,6 +161,13 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 	folderInput := map[string]string{"connectionId": connectionID("Browse"), "folder": "reports", "name": "Invoices"}
 	jsonRequest("POST", folderEndpoint, folderInput, 201)
 	jsonRequest("POST", folderEndpoint, folderInput, 409)
+	inventoryEndpoint := "/api/direct/connections/" + connectionID("Browse") + "/inventory"
+	inventory := jsonRequest("POST", inventoryEndpoint, map[string]string{}, 200)
+	for _, want := range []string{`"path":"reports/Invoices","directory":true`, `"path":"reports/june.txt","directory":false,"size":12`} {
+		if !strings.Contains(string(inventory), want) {
+			t.Fatalf("inventory missing %s: %s", want, inventory)
+		}
+	}
 	folderInput["name"] = "../outside"
 	jsonRequest("POST", folderEndpoint, folderInput, 400)
 

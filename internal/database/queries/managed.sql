@@ -65,8 +65,8 @@ WHERE g.drive = sqlc.arg(drive) ORDER BY a.email;
 SELECT * FROM managed_files WHERE drive = sqlc.arg(drive) AND path = sqlc.arg(path);
 
 -- name: InsertManagedFile :exec
-INSERT INTO managed_files (drive, path, revision, size, modified)
-VALUES (sqlc.arg(drive), sqlc.arg(path), sqlc.arg(revision), sqlc.arg(size), sqlc.arg(modified));
+INSERT INTO managed_files (drive, path, revision, size, modified, created)
+VALUES (sqlc.arg(drive), sqlc.arg(path), sqlc.arg(revision), sqlc.arg(size), sqlc.arg(modified), sqlc.arg(created));
 
 -- name: UpdateManagedFile :exec
 UPDATE managed_files SET revision = sqlc.arg(revision), size = sqlc.arg(size), modified = sqlc.arg(modified)

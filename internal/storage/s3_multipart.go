@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"golang.org/x/sync/errgroup"
 )
 
 const multipartThreshold = 64 << 20
@@ -32,6 +34,14 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, body io.Re
 	partSize := max(int64(multipartThreshold), 1+(size-1)/maxMultipartParts)
 	if partSize > 5<<30 {
 		return ErrUploadTooLarge
+	}
+	start, err := body.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	source, ok := body.(io.ReaderAt)
+	if !ok {
+		source = &seekingReaderAt{ReadSeeker: body}
 	}
 	upload, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
 		Bucket: &s.bucket, Key: in.Key, Metadata: in.Metadata,
@@ -58,15 +68,33 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, body io.Re
 			}
 		}
 	}()
-	parts := make([]types.CompletedPart, 0, 1+(size-1)/partSize)
-	for size > 0 {
-		length := min(size, partSize)
-		part, err := uploadPart(ctx, s, in.Key, upload.UploadId, body, length, int32(len(parts)+1))
-		if err != nil {
-			return err
+	parts := make([]types.CompletedPart, 1+(size-1)/partSize)
+	group, uploadCtx := errgroup.WithContext(ctx)
+	group.SetLimit(4)
+	for index := range parts {
+		if uploadCtx.Err() != nil {
+			break
 		}
-		parts = append(parts, part)
-		size -= length
+		group.Go(func() error {
+			if err := uploadCtx.Err(); err != nil {
+				return err
+			}
+			offset := int64(index) * partSize
+			length := min(partSize, size-offset)
+			reader := io.NewSectionReader(source, start+offset, length)
+			part, err := uploadPart(uploadCtx, s, in.Key, upload.UploadId, reader, length, int32(index+1))
+			parts[index] = part
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := body.Seek(start+size, io.SeekStart); err != nil {
+		return err
 	}
 	_, err = s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
 		Bucket: &s.bucket, Key: in.Key, UploadId: upload.UploadId,
@@ -79,14 +107,7 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, body io.Re
 	return nil
 }
 
-func uploadPart(ctx context.Context, s *S3, key, uploadID *string, body io.ReadSeeker, length int64, number int32) (types.CompletedPart, error) {
-	// Each SDK request needs its own seekable view for request retries.
-	seeker := body
-	start, err := seeker.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return types.CompletedPart{}, err
-	}
-	reader := io.NewSectionReader(seekingReaderAt{seeker}, start, length)
+func uploadPart(ctx context.Context, s *S3, key, uploadID *string, reader *io.SectionReader, length int64, number int32) (types.CompletedPart, error) {
 	out, err := s.client.UploadPart(ctx, &s3.UploadPartInput{
 		Bucket: &s.bucket, Key: key, UploadId: uploadID,
 		Body: reader, ContentLength: aws.Int64(length), PartNumber: &number,
@@ -95,15 +116,17 @@ func uploadPart(ctx context.Context, s *S3, key, uploadID *string, body io.ReadS
 	if err != nil {
 		return types.CompletedPart{}, fmt.Errorf("upload S3 part %d: %w", number, err)
 	}
-	if _, err := seeker.Seek(start+length, io.SeekStart); err != nil {
-		return types.CompletedPart{}, err
-	}
 	return types.CompletedPart{PartNumber: &number, ETag: out.ETag, ChecksumSHA256: out.ChecksumSHA256}, nil
 }
 
-type seekingReaderAt struct{ io.ReadSeeker }
+type seekingReaderAt struct {
+	io.ReadSeeker
+	mu sync.Mutex
+}
 
-func (r seekingReaderAt) ReadAt(p []byte, offset int64) (int, error) {
+func (r *seekingReaderAt) ReadAt(p []byte, offset int64) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if _, err := r.Seek(offset, io.SeekStart); err != nil {
 		return 0, err
 	}

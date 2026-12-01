@@ -1,3 +1,4 @@
+import { FolderOpen, HardDrive, Unplug, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Copy, Ellipsis } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -214,6 +215,7 @@ export function ConnectionMounts({
                             to={storageFilesURL(connection.id)}
                             className={buttonVariants({ variant: "ghost", className: "justify-start" })}
                           >
+                            <FolderOpen aria-hidden="true" data-icon="inline-start" />
                             Browse files
                           </Link>
                           <Separator />
@@ -244,6 +246,7 @@ export function ConnectionMounts({
                               disabled={transitioning || (!mounted && busy) || status.isError}
                               onClick={() => mounted ? selectUnmount(connection) : selectAction(connection)}
                             >
+                              {mounted || status.data?.state === "stopping" ? <Unplug aria-hidden="true" data-icon="inline-start" /> : <HardDrive aria-hidden="true" data-icon="inline-start" />}
                               {transitioning
                                 ? status.data?.state === "starting" ? "Mounting…" : "Unmounting…"
                                 : mounted ? "Unmount" : "Mount"}
@@ -283,12 +286,13 @@ export function ConnectionMounts({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={stop.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={stop.isPending}><X aria-hidden="true" data-icon="inline-start" /> Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               disabled={stop.isPending}
               onClick={() => void unmount()}
             >
+              <Unplug aria-hidden="true" data-icon="inline-start" />
               {stop.isPending ? "Unmounting…" : "Unmount"}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -322,6 +326,7 @@ export function ConnectionMounts({
               variant="ghost"
               onClick={() => dialog.current?.close()}
             >
+              <X aria-hidden="true" data-icon="inline-start" />
               Close
             </Button>
           </header>

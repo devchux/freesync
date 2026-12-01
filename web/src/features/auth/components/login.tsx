@@ -1,3 +1,4 @@
+import { LogIn } from "lucide-react";
 import { useForm, type SubmitHandler } from "react-hook-form"
 import { Button } from "@/components/ui/button"
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
@@ -64,7 +65,7 @@ export function SignInForm({ onSuccess }: { onSuccess: () => void }) {
         </Field>
         {errors.root && <FieldError>{errors.root.message}</FieldError>}
       </FieldGroup>
-      <Button className="self-start" type="submit" disabled={isSubmitting}>{isSubmitting ? "Signing in…" : "Sign in"}</Button>
+      <Button className="self-start" type="submit" disabled={isSubmitting}><LogIn aria-hidden="true" data-icon="inline-start" /> {isSubmitting ? "Signing in…" : "Sign in"}</Button>
     </form>
   )
 }

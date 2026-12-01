@@ -3,32 +3,18 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { useLocation } from "react-router-dom"
 import { useState } from "react"
-import { toast } from "@/components/ui/toast"
 import { ChevronDown, RefreshCw } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { StatusMessage } from "@/components/ui/status"
-import { useSignOut } from "@/features/auth"
 import { useManagedDrives } from "@/features/dashboard/hooks/drives"
 import { InventoryTable } from "@/features/dashboard/components/inventory"
 import { CreateDrive } from "@/features/dashboard/components/create"
 import { MountCommands } from "@/features/dashboard/components/commands"
 
 export function ManagedDrivesPage() {
-  const { inventory, refresh, markSignedOut } = useManagedDrives()
+  const { inventory, refresh } = useManagedDrives()
   const { state } = useLocation()
   const [query, setQuery] = useState(typeof state?.drive === "string" ? state.drive : "")
-  const { mutateAsync: signOut, isPending: signingOut } = useSignOut()
-  async function handleSignOut() {
-    try {
-      await signOut()
-      setQuery("")
-      await markSignedOut()
-      toast.add({ title: "Signed out" })
-    } catch {
-      toast.add({ title: "Couldn’t sign out", description: "Try again in a moment." })
-    }
-  }
-
   const rows = inventory.state === "ready" ? inventory.rows : []
   const filtered = rows.filter((row) => row.name.toLowerCase().includes(query.trim().toLowerCase()))
 
@@ -36,11 +22,6 @@ export function ManagedDrivesPage() {
     <>
       <header className="dashboard-heading" data-enter>
         <h1>Shared drives</h1>
-        {inventory.state === "ready" && (
-          <Button variant="outline" onClick={() => void handleSignOut()} disabled={signingOut}>
-            {signingOut ? "Signing out…" : "Sign out"}
-          </Button>
-        )}
       </header>
 
       {inventory.state === "ready" && (
@@ -75,7 +56,7 @@ export function ManagedDrivesPage() {
                     <Input id="inventory-filter" type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
                   </Field>
                 )}
-                <Button variant="outline" className="ml-auto" type="button" onClick={() => void refresh()} disabled={inventory.state === "loading" || signingOut}>
+                <Button variant="outline" className="ml-auto" type="button" onClick={() => void refresh()} disabled={inventory.state === "loading"}>
                   <RefreshCw aria-hidden="true" data-icon="inline-start" />{inventory.state === "error" ? "Retry" : "Refresh"}
                 </Button>
               </div>

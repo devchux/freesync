@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devchux/freesync/internal/cache"
+	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/service"
 	"github.com/devchux/freesync/internal/storage"
 )
@@ -87,6 +89,7 @@ func (d *dashboardStorage) addStorageEntry(w http.ResponseWriter, r *http.Reques
 
 	d.fileMutations.Lock()
 	defer d.fileMutations.Unlock()
+	key := path.Join(destination.Folder, name)
 	entries, err := store.ReadDir(ctx, destination.Folder)
 	if err == nil {
 		for _, entry := range entries {
@@ -95,7 +98,6 @@ func (d *dashboardStorage) addStorageEntry(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
-		key := path.Join(destination.Folder, name)
 		if file == nil {
 			err = store.MakeDirectory(ctx, key)
 		} else {
@@ -104,6 +106,10 @@ func (d *dashboardStorage) addStorageEntry(w http.ResponseWriter, r *http.Reques
 	}
 	switch {
 	case err == nil:
+		if disk, err := cache.OpenDisk(config.StorageCachePath(d.dir, cfg.StorageConfig)); err == nil {
+			invalidateBrowserMetadata(disk, key)
+			disk.Close()
+		}
 		w.WriteHeader(http.StatusCreated)
 	case errors.Is(err, fs.ErrExist), errors.Is(err, service.ErrObjectExists):
 		http.Error(w, "A file or folder with that name already exists", http.StatusConflict)
@@ -114,4 +120,17 @@ func (d *dashboardStorage) addStorageEntry(w http.ResponseWriter, r *http.Reques
 	default:
 		http.Error(w, "Couldn’t add the item. Check the storage connection and its write permissions", http.StatusUnprocessableEntity)
 	}
+}
+
+func invalidateBrowserMetadata(disk *cache.Disk, key string) {
+	if disk == nil {
+		return
+	}
+	parent := path.Dir(key)
+	if parent == "." {
+		parent = ""
+	}
+	disk.DeleteMetadata("dir:" + parent)
+	disk.DeleteMetadata("dir:" + key)
+	disk.DeleteMetadata("file:" + key)
 }

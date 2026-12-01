@@ -1,3 +1,4 @@
+import { UserPlus } from "lucide-react";
 import { AUTH_API, FULL_NAME_MAX_BYTES, PASSWORD_MAX_BYTES, PASSWORD_MIN_BYTES, ROUTES } from "@/utils/constants";
 import { useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -71,7 +72,7 @@ export function SignupPage() {
             <Input id="signup-password" name="password" type="password" autoComplete="new-password" required />
           </Field>
           {error && <FieldError>{error}</FieldError>}
-          <Button className="self-start" type="submit">{pending ? "Creating account…" : "Sign up"}</Button>
+          <Button className="self-start" type="submit"><UserPlus aria-hidden="true" data-icon="inline-start" /> {pending ? "Creating account…" : "Sign up"}</Button>
         </fieldset>
       </form>
       <p className="mt-6 text-sm text-muted-foreground">

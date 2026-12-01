@@ -161,7 +161,15 @@
   }
 
   .dashboard-sidebar .dashboard-link {
-    @apply min-h-11 gap-2.5 font-medium text-foreground;
+    @apply relative min-h-11 gap-2.5 font-medium text-foreground;
+  }
+
+  .dashboard-sidebar .dashboard-link[aria-current] {
+    @apply bg-sidebar-accent font-semibold text-sidebar-accent-foreground;
+  }
+
+  .dashboard-sidebar .dashboard-link[aria-current]::before {
+    @apply absolute inset-y-2.5 start-0 w-0.5 rounded-full bg-current content-[''];
   }
 
   .dashboard-sidebar .dashboard-settings-sublink {
@@ -235,7 +243,7 @@
     }
 
     .dashboard-sidebar {
-      @apply sticky top-2 self-start;
+      @apply sticky top-2 h-[calc(100dvh-1rem)] self-start overflow-y-auto;
     }
 
     .dashboard-nav {

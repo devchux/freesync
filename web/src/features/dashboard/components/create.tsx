@@ -1,3 +1,4 @@
+import { FolderPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { isAxiosError } from "axios";
 import { Button } from "@/components/ui/button";
@@ -40,7 +41,7 @@ export function CreateDrive({ onCreated }: { onCreated: () => void }) {
           aria-invalid={Boolean(error)} aria-describedby={error ? "drive-name-error" : undefined} />
         {error && <FieldError id="drive-name-error">{error}</FieldError>}
       </Field>
-      <Button type="submit" disabled={pending}>{pending ? "Creating…" : "Create shared drive"}</Button>
+      <Button type="submit" disabled={pending}><FolderPlus aria-hidden="true" data-icon="inline-start" /> {pending ? "Creating…" : "Create shared drive"}</Button>
     </form>
   );
 }

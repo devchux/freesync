@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/devchux/freesync/internal/config"
+	"github.com/devchux/freesync/internal/service"
 )
 
 type dashboardConnection struct {
@@ -115,4 +117,27 @@ func saveDashboardConnection(dir string, saved savedDashboardConnection) error {
 		return err
 	}
 	return os.Link(file.Name(), filepath.Join(root, connectionID(saved.Name)+".json"))
+}
+
+func savedStorage(dir, id, passphrase string) (config.StorageSettings, error) {
+	connection, err := readDashboardConnection(dir, id)
+	if err != nil {
+		return config.StorageSettings{}, err
+	}
+	secret := []byte(passphrase)
+	defer clear(secret)
+	return prepareDashboardStorage(connection.Settings, secret)
+}
+
+// openSavedStorage opens a stored connection and resolves its read-cache location.
+func (d *dashboardStorage) openSavedStorage(ctx context.Context, id, passphrase string) (*service.Storage, string, error) {
+	cfg, err := savedStorage(d.dir, id, passphrase)
+	if err != nil {
+		return nil, "", err
+	}
+	store, err := service.NewStorage(ctx, cfg.StorageConfig)
+	if err != nil {
+		return nil, "", err
+	}
+	return store, config.StorageCachePath(d.dir, cfg.StorageConfig), nil
 }

@@ -36,7 +36,7 @@ import { QUERY_KEYS, STORAGE_PROVIDERS } from "@/utils/constants";
 import { mountIsActive } from "@/features/dashboard/lib/storage";
 import { storageFilesURL } from "@/utils/urls";
 import type { SavedConnection } from "../types";
-import { useMountStatus, useStopMount } from "../hooks/storage";
+import { useMountStatus, useStopMount } from "../hooks/mount";
 import { StorageItemsDialog, storageActions, type StorageAction } from "./add-storage-items";
 import { MountConnection } from "./mount";
 

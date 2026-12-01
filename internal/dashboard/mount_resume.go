@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/devchux/freesync/internal/config"
-	"github.com/devchux/freesync/internal/drive"
 	"github.com/devchux/freesync/internal/service"
 )
 
@@ -62,16 +61,12 @@ func (d *dashboardStorage) restoreDirectMount(mountCtx context.Context, preferen
 	if err != nil {
 		return err
 	}
-	var writes *drive.WriteConfig
-	if preference.Writable {
-		if !store.WritableMount() {
-			return errors.New("saved connection does not support writable mounts")
-		}
-		db, err := config.MountDatabaseConfig(filepath.Join(d.dir, "settings.json"))
-		if err != nil {
-			return err
-		}
-		writes = &drive.WriteConfig{SpoolDir: config.StorageQueuePath(d.dir, cfg.StorageConfig), Database: db}
+	if preference.Writable && !store.WritableMount() {
+		return errors.New("saved connection does not support writable mounts")
+	}
+	writes, err := d.directMountWrites(cfg.StorageConfig, preference.Writable)
+	if err != nil {
+		return err
 	}
 	d.launchMount(mountCtx, store, writes, preference.ConnectionID, config.StorageCachePath(d.dir, cfg.StorageConfig))
 	return nil

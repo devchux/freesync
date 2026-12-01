@@ -82,3 +82,7 @@ func azureUncommittedBlocks(ctx context.Context, target *blockblob.Client) (map[
 	}
 	return confirmed, nil
 }
+
+type readSeekCloser struct{ io.ReadSeeker }
+
+func (readSeekCloser) Close() error { return nil }

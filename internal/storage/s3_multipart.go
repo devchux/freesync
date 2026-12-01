@@ -19,19 +19,6 @@ import (
 const multipartThreshold = 64 << 20
 const maxMultipartParts = 10000
 
-func remainingSize(body io.ReadSeeker) (int64, error) {
-	start, err := body.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return 0, err
-	}
-	end, err := body.Seek(0, io.SeekEnd)
-	if err != nil {
-		return 0, err
-	}
-	_, err = body.Seek(start, io.SeekStart)
-	return end - start, err
-}
-
 func (s *S3) multipartSession(ctx context.Context, in *s3.CreateMultipartUploadInput) (*string, map[int32]types.Part, bool, error) {
 	checkpoint, durable := ctx.Value(uploadCheckpointKey{}).(uploadCheckpoint)
 	uploadID := aws.String(checkpoint.id)

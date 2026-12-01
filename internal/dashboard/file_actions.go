@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/devchux/freesync/internal/cache"
-	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/service"
 	"github.com/devchux/freesync/internal/storage"
 )
@@ -55,28 +54,25 @@ func (d *dashboardStorage) openFileAction(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Invalid file or folder path", http.StatusBadRequest)
 		return item, nil, ""
 	}
-	cfg, err := savedStorage(d.dir, item.ConnectionID, item.Passphrase)
+	store, cachePath, err := d.openSavedStorage(r.Context(), item.ConnectionID, item.Passphrase)
 	item.Passphrase = ""
 	if err == nil {
-		store, err := service.NewStorage(r.Context(), cfg.StorageConfig)
+		parent := path.Dir(item.Path)
+		if parent == "." {
+			parent = ""
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		entries, err := store.ReadDir(ctx, parent)
 		if err == nil {
-			parent := path.Dir(item.Path)
-			if parent == "." {
-				parent = ""
-			}
-			ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-			defer cancel()
-			entries, err := store.ReadDir(ctx, parent)
-			if err == nil {
-				for _, entry := range entries {
-					if entry.Name == path.Base(item.Path) && entry.Directory == item.Directory {
-						return item, store, config.StorageCachePath(d.dir, cfg.StorageConfig)
-					}
+			for _, entry := range entries {
+				if entry.Name == path.Base(item.Path) && entry.Directory == item.Directory {
+					return item, store, cachePath
 				}
 			}
-			http.Error(w, "Couldn’t find the file or folder", http.StatusNotFound)
-			return item, nil, ""
 		}
+		http.Error(w, "Couldn’t find the file or folder", http.StatusNotFound)
+		return item, nil, ""
 	}
 	http.Error(w, "Couldn’t open the storage connection", http.StatusUnprocessableEntity)
 	return item, nil, ""

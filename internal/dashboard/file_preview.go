@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"github.com/devchux/freesync/internal/cache"
-	"github.com/devchux/freesync/internal/config"
-	"github.com/devchux/freesync/internal/service"
 )
 
 const (
@@ -56,12 +54,7 @@ func (d *dashboardStorage) previewFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg, err := savedStorage(d.dir, input.ConnectionID, input.Passphrase)
-	if err != nil {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		return
-	}
-	store, err := service.NewStorage(ctx, cfg.StorageConfig)
+	store, cachePath, err := d.openSavedStorage(ctx, input.ConnectionID, input.Passphrase)
 	if err != nil {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
@@ -76,7 +69,7 @@ func (d *dashboardStorage) previewFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := make([]byte, int(file.Size))
-	disk, _ := cache.OpenDisk(config.StorageCachePath(d.dir, cfg.StorageConfig))
+	disk, _ := cache.OpenDisk(cachePath)
 	if disk != nil {
 		defer disk.Close()
 	}

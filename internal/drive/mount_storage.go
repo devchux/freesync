@@ -3,6 +3,8 @@ package drive
 import (
 	"context"
 
+	"github.com/devchux/freesync/internal/cache"
+
 	"github.com/devchux/freesync/internal/service"
 	"github.com/devchux/freesync/internal/storage"
 )
@@ -14,4 +16,9 @@ type MountStorage interface {
 	ReadRange(context.Context, storage.FileInfo, int64, []byte) (int, error)
 	WritableMount() bool
 	writeRemote
+}
+
+// Mount starts a filesystem mount that runs until it is unmounted.
+func Mount(store MountStorage, writes *WriteConfig, cfg cache.Config) error {
+	return MountWithContext(context.Background(), store, writes, cfg, nil)
 }

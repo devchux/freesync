@@ -5,8 +5,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-
-	"github.com/devchux/freesync/internal/config"
 )
 
 func localMutation(w http.ResponseWriter, r *http.Request) bool {
@@ -29,14 +27,4 @@ func localJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 		return false
 	}
 	return true
-}
-
-func savedStorage(dir, id, passphrase string) (config.StorageSettings, error) {
-	connection, err := readDashboardConnection(dir, id)
-	if err != nil {
-		return config.StorageSettings{}, err
-	}
-	secret := []byte(passphrase)
-	defer clear(secret)
-	return prepareDashboardStorage(connection.Settings, secret)
 }

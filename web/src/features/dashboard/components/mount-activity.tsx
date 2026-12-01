@@ -1,7 +1,7 @@
 import { Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatusMessage } from "@/components/ui/status";
-import { useStopMount } from "../hooks/storage";
+import { useStopMount } from "../hooks/mount";
 import type { MountStatus } from "../types";
 
 export function MountActivity({ status }: { status?: MountStatus }) {

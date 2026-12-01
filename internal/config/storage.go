@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/devchux/freesync/internal/service"
-	"golang.org/x/crypto/ssh"
-	"golang.org/x/term"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/devchux/freesync/internal/service"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
 )
 
 type StorageSettings struct {

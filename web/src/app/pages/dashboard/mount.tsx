@@ -11,7 +11,7 @@ import { apiErrorMessage } from "@/utils/errors";
 import { mountIsActive } from "@/features/dashboard/lib/storage";
 import { MountActivity } from "@/features/dashboard/components/mount-activity";
 import { MountRequirements } from "@/features/dashboard/components/requirements";
-import { useMountStatus } from "@/features/dashboard/hooks/storage";
+import { useMountStatus } from "@/features/dashboard/hooks/mount";
 
 export function SharedMountPage() {
   const [params] = useSearchParams();

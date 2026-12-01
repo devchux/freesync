@@ -1,21 +1,10 @@
 import { isAxiosError } from "axios";
 import { api } from "@/lib/axios";
 
-import { DIRECT_API, LOCAL_API, type Provider } from "@/utils/constants";
-import type { MountStatus, SavedConnection } from "../types";
+import { DIRECT_API, type Provider } from "@/utils/constants";
+import type { SavedConnection } from "../types";
 type Settings = { provider: Provider } & Record<string, unknown>;
 type ConnectionInput = { settings: Settings; passphrase: string };
-
-export async function stopMount() {
-  await api.delete(`${LOCAL_API}/mount`);
-}
-
-export async function loadMountStatus(
-  signal: AbortSignal,
-): Promise<MountStatus> {
-  const { data } = await api.get<MountStatus>(`${LOCAL_API}/mount`, { signal });
-  return data;
-}
 
 async function submitSettings<T>(
   action: "connections" | "mount",

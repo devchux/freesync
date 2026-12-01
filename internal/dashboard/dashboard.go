@@ -32,6 +32,12 @@ func Run(port int) error {
 		return err
 	}
 
+	mountResume := make(chan struct{})
+	go func() {
+		defer close(mountResume)
+		storage.resumeDirectMount()
+	}()
+	defer func() { stop(); <-mountResume }()
 	resume := make(chan struct{})
 	go func() {
 		defer close(resume)

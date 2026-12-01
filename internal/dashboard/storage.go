@@ -219,6 +219,18 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 			return
 		}
 	}
+	d.mu.Lock()
+	err = mountCtx.Err()
+	if err == nil {
+		err = config.WriteSettings(filepath.Join(d.dir, "mount.json"), directMountPreference{
+			ConnectionID: input.ConnectionID, Writable: input.Writable,
+		})
+	}
+	d.mu.Unlock()
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 	handedOff = true
 	d.launchMount(mountCtx, store, writes, input.ConnectionID, config.StorageCachePath(configDir, cfg.StorageConfig))
 	w.WriteHeader(http.StatusAccepted)
@@ -227,6 +239,10 @@ func (d *dashboardStorage) setup(w http.ResponseWriter, r *http.Request, action 
 func (d *dashboardStorage) reserveMount(id string) context.Context {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.reserveMountLocked(id)
+}
+
+func (d *dashboardStorage) reserveMountLocked(id string) context.Context {
 	if d.done != nil {
 		return nil
 	}
@@ -243,6 +259,10 @@ func (d *dashboardStorage) stopMount(w http.ResponseWriter, r *http.Request) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if err := os.Remove(filepath.Join(d.dir, "mount.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 	if d.cancelMount == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return

@@ -3,11 +3,14 @@ package drive
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	mathrand "math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,6 +36,8 @@ type writeRemote interface {
 
 type writeJob struct {
 	ID             string
+	UploadID       string `json:",omitempty"`
+	Checksum       string `json:",omitempty"`
 	Key            string
 	Revision       string
 	Source         string
@@ -239,11 +244,28 @@ func (q *writeQueue) stage(key, revision string, info fs.FileInfo, delta *writeD
 	if err != nil {
 		return writeJob{}, err
 	}
-	if err := q.seal(body, write(body)); err != nil {
+	err = write(body)
+	var checksum string
+	if err == nil {
+		checksum, err = stagedChecksum(body, info.Size())
+	}
+	if err := q.seal(body, err); err != nil {
 		return writeJob{}, err
 	}
 	return writeJob{ID: rand.Text(), Key: key, Revision: revision, Body: filepath.Base(body.Name()),
-		Size: info.Size(), Modified: info.ModTime(), Delta: delta}, nil
+		Size: info.Size(), Modified: info.ModTime(), Delta: delta, Checksum: checksum}, nil
+}
+
+func stagedChecksum(body *os.File, size int64) (string, error) {
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.NewSectionReader(body, 0, size))
+	if err != nil {
+		return "", err
+	}
+	if n != size {
+		return "", io.ErrUnexpectedEOF
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // seal makes a staged file durable before its name goes into the journal.
@@ -497,7 +519,7 @@ func (q *writeQueue) processLocked(ctx context.Context, job writeJob) error {
 		}
 		q.report(job, "committed")
 		return nil
-	case errors.Is(err, storage.ErrFileChanged), errors.Is(err, storage.ErrUploadTooLarge), errors.Is(err, fs.ErrPermission), errors.Is(err, storage.ErrNativeMoveUnsupported), job.Directory && errors.Is(err, fs.ErrExist):
+	case errors.Is(err, storage.ErrFileChanged), errors.Is(err, storage.ErrUploadTooLarge), storage.PermanentFailure(err), errors.Is(err, storage.ErrNativeMoveUnsupported), job.Directory && errors.Is(err, fs.ErrExist):
 		job.Blocked = true
 		if persistErr := q.record(job); persistErr != nil {
 			return errors.Join(err, persistErr)
@@ -515,7 +537,7 @@ func (q *writeQueue) processLocked(ctx context.Context, job writeJob) error {
 		if ctx.Err() == nil {
 			job.Failures++
 			delay := min(time.Minute, (5*time.Second)<<min(job.Failures-1, 4))
-			job.RetryAt = time.Now().Add(delay)
+			job.RetryAt = time.Now().Add(delay/2 + mathrand.N(delay/2))
 			if persistErr := q.record(job); persistErr != nil {
 				return errors.Join(err, persistErr)
 			}
@@ -619,8 +641,24 @@ func (q *writeQueue) apply(ctx context.Context, job writeJob, replay bool) error
 		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() != job.Size {
-		return fmt.Errorf("staged upload %q has an unexpected type or size", job.Body)
+		return fmt.Errorf("staged upload %q has an unexpected type or size: %w", job.Body, storage.ErrIntegrity)
 	}
+	if job.Checksum != "" {
+		checksum, err := stagedChecksum(body, job.Size)
+		if err != nil {
+			return err
+		}
+		if checksum != job.Checksum {
+			return fmt.Errorf("staged upload %q checksum mismatch: %w", job.Body, storage.ErrIntegrity)
+		}
+	}
+	ctx = storage.WithUploadCheckpoint(ctx, job.UploadID, func(id string) error {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		current := q.jobs[job.ID]
+		current.UploadID = id
+		return q.record(current)
+	})
 	if job.Delta != nil {
 		return q.applyDelta(ctx, job, body)
 	}
@@ -629,6 +667,7 @@ func (q *writeQueue) apply(ctx context.Context, job writeJob, replay bool) error
 	}); ok {
 		err = remote.CommitReplacement(ctx, job.Key, job.Revision, job.ID, body, q.uploadProgress(job))
 	} else {
+
 		err = q.remote.CommitWrite(ctx, job.Key, job.Revision, job.ID, replay, body)
 	}
 	if err != nil {

@@ -70,7 +70,12 @@ func (a *AzureBlob) PutIfUnchanged(ctx context.Context, key, revision, commitID 
 	if commitID != "" {
 		opts.Metadata = map[string]*string{commitMetadata: &commitID}
 	}
-	err := a.put(ctx, key, body, opts)
+	var err error
+	if _, durable := ctx.Value(uploadCheckpointKey{}).(uploadCheckpoint); durable && commitID != "" {
+		err = a.putResumable(ctx, key, commitID, body, opts)
+	} else {
+		err = a.put(ctx, key, body, opts)
+	}
 	if bloberror.HasCode(err, bloberror.ConditionNotMet, bloberror.BlobAlreadyExists) ||
 		(revision != "" && bloberror.HasCode(err, bloberror.BlobNotFound)) {
 		return errors.Join(ErrFileChanged, err)
@@ -181,6 +186,10 @@ func azureCopyConflict(err error) error {
 }
 
 func (a *AzureBlob) put(ctx context.Context, key string, body io.ReadSeeker, opts *azblob.UploadStreamOptions) error {
+	if opts == nil {
+		opts = &azblob.UploadStreamOptions{}
+	}
+	opts.TransactionalValidation = blob.TransferValidationTypeComputeCRC64()
 	if _, err := a.client.UploadStream(ctx, a.container, key, body, opts); err != nil {
 		return fmt.Errorf("put Azure blob %q: %w", key, err)
 	}

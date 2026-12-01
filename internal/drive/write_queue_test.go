@@ -511,3 +511,38 @@ func TestWriteQueueResumesDirectoryMoveAfterCopyingTree(t *testing.T) {
 		t.Fatalf("directory replay copied again or lost data: %v", remote.files)
 	}
 }
+
+func TestWriteQueueRetainsCorruptedSnapshotOnReplay(t *testing.T) {
+	dir := t.TempDir()
+	remote := &testRemote{files: make(map[string]testObject)}
+	queue, err := openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := stageTestWrite(t, queue, "file", "", "original")
+	if err := queue.enqueue(job); err != nil {
+		queue.close()
+		t.Fatal(err)
+	}
+	queued, _ := queue.pending(job.Key)
+	queue.close()
+
+	body := filepath.Join(dir, job.Body)
+	if err := os.WriteFile(body, []byte("modified"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	queue, err = openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	if err := queue.process(t.Context(), queued.ID); !errors.Is(err, storage.ErrIntegrity) {
+		t.Fatalf("replay returned %v, want a checksum error", err)
+	}
+	if remote.commits != 0 || !queue.jobs[queued.ID].Blocked {
+		t.Fatal("corrupted data reached the provider or the queue failed to block the job")
+	}
+	if _, err := os.Stat(body); err != nil {
+		t.Fatalf("staged snapshot was discarded: %v", err)
+	}
+}

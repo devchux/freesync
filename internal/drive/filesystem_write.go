@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -199,6 +200,30 @@ func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) i
 		}
 		offset = info.Size()
 	}
+	if offset < 0 || offset > math.MaxInt64-int64(len(data)) {
+		return -fuse.EINVAL
+	}
+	if len(data) != 0 {
+		// Leave room for a durable snapshot while the draft remains open.
+		info, err := file.local.Stat()
+		if err != nil {
+			return fileStatus(err)
+		}
+		_, available, err := spoolSpace(f.queue.dir)
+		if err != nil {
+			return fileStatus(err)
+		}
+		snapshot := uint64(max(info.Size(), offset+int64(len(data))))
+		if file.delta != nil {
+			snapshot = uint64(len(data))
+			for _, span := range file.delta.Spans {
+				snapshot += uint64(span.End - span.Start)
+			}
+		}
+		if available < snapshot+uint64(len(data)) {
+			return -fuse.ENOSPC
+		}
+	}
 	n, err := file.local.WriteAt(data, offset)
 	if err != nil {
 		file.edit.writeErr = err
@@ -386,6 +411,10 @@ func (q *writeQueue) takeDraft(file *openFile, retained *string, closed *bool) (
 	if err != nil {
 		return writeJob{}, err
 	}
+	checksum, err := stagedChecksum(file.local, info.Size())
+	if err != nil {
+		return writeJob{}, err
+	}
 	if err := file.local.Sync(); err != nil {
 		return writeJob{}, err
 	}
@@ -416,5 +445,5 @@ func (q *writeQueue) takeDraft(file *openFile, retained *string, closed *bool) (
 		return writeJob{}, err
 	}
 	return writeJob{ID: id, Key: file.info.Key, Revision: file.info.Revision, Body: body,
-		Size: info.Size(), Modified: info.ModTime(), Delta: file.delta}, nil
+		Size: info.Size(), Modified: info.ModTime(), Delta: file.delta, Checksum: checksum}, nil
 }

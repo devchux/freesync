@@ -1,0 +1,77 @@
+//go:build (darwin && macfuse && cgo) || (linux && fuse3 && cgo) || (windows && winfsp && !cgo)
+
+package drive
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/devchux/freesync/internal/cache"
+	"github.com/devchux/freesync/internal/database"
+)
+
+func (*testRemote) WritableMount() bool { return true }
+
+func TestNativeMountRoundTrip(t *testing.T) {
+	if os.Getenv("FREESYNC_TEST_NATIVE_MOUNT") != "1" {
+		t.Skip("set FREESYNC_TEST_NATIVE_MOUNT=1 on a host with the native filesystem driver")
+	}
+	dir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		t.Setenv("HOME", dir)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	remote := &testRemote{files: map[string]testObject{"ready.txt": {body: "ready", revision: "ready"}}}
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- MountWithContext(ctx, remote, &WriteConfig{
+			SpoolDir: filepath.Join(dir, "spool"),
+			Database: database.Config{Type: database.SQLite, Address: filepath.Join(dir, "queue.sqlite")},
+		}, cache.Config{DataTTL: time.Second, MetadataTTL: time.Second}, func(path string) { ready <- path })
+	}()
+	var root string
+	select {
+	case root = <-ready:
+	case err := <-done:
+		t.Fatalf("mount exited before becoming ready: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("native filesystem did not unmount")
+		}
+	}()
+	// FUSE can invoke Init before the mount is visible to the caller.
+	sentinel := filepath.Join(root+string(os.PathSeparator), "ready.txt")
+	for {
+		if data, err := os.ReadFile(sentinel); err == nil && string(data) == "ready" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("mount never became visible at %s: %v", root, ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	name := filepath.Join(root+string(os.PathSeparator), "round-trip.txt")
+	if err := os.WriteFile(name, []byte("durable content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(name)
+	if err != nil || string(data) != "durable content" {
+		t.Fatalf("read through native mount = %q, %v", data, err)
+	}
+}

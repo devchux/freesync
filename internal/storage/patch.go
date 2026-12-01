@@ -18,6 +18,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blockblob"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/devchux/freesync/internal/chunks"
@@ -113,7 +114,7 @@ func (s *S3) PutPatch(ctx context.Context, key, revision, id string, patch chunk
 		metadata = make(map[string]string)
 	}
 	metadata[commitMetadata] = id
-	upload, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+	uploadID, confirmed, durable, err := s.multipartSession(ctx, &s3.CreateMultipartUploadInput{
 		Bucket: &s.bucket, Key: &key, Metadata: metadata,
 		CacheControl: head.CacheControl, ContentDisposition: head.ContentDisposition, ContentEncoding: head.ContentEncoding,
 		ContentLanguage: head.ContentLanguage, ContentType: head.ContentType, Expires: head.Expires,
@@ -123,10 +124,10 @@ func (s *S3) PutPatch(ctx context.Context, key, revision, id string, patch chunk
 		return err
 	}
 	defer func() {
-		if result != nil {
+		if result != nil && !durable {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
-			_, _ = s.client.AbortMultipartUpload(cleanup, &s3.AbortMultipartUploadInput{Bucket: &s.bucket, Key: &key, UploadId: upload.UploadId})
+			_, _ = s.client.AbortMultipartUpload(cleanup, &s3.AbortMultipartUploadInput{Bucket: &s.bucket, Key: &key, UploadId: uploadID})
 		}
 	}()
 	partSize := max(int64(8<<20), 1+(patch.Size-1)/maxMultipartParts)
@@ -140,10 +141,13 @@ func (s *S3) PutPatch(ctx context.Context, key, revision, id string, patch chunk
 		}
 		number := int32(len(parts) + 1)
 		var part types.CompletedPart
-		if data == nil {
+		if existing := confirmed[number]; data == nil && aws.ToInt64(existing.Size) == end-start &&
+			aws.ToString(existing.ETag) != "" && aws.ToString(existing.ChecksumSHA256) != "" {
+			part = types.CompletedPart{PartNumber: &number, ETag: existing.ETag, ChecksumSHA256: existing.ChecksumSHA256}
+		} else if data == nil {
 			rangeHeader := fmt.Sprintf("bytes=%d-%d", start, end-1)
 			out, err := s.client.UploadPartCopy(ctx, &s3.UploadPartCopyInput{
-				Bucket: &s.bucket, Key: &key, UploadId: upload.UploadId, PartNumber: &number,
+				Bucket: &s.bucket, Key: &key, UploadId: uploadID, PartNumber: &number,
 				CopySource: &source, CopySourceIfMatch: &revision, CopySourceRange: &rangeHeader,
 			})
 			if err != nil {
@@ -154,7 +158,7 @@ func (s *S3) PutPatch(ctx context.Context, key, revision, id string, patch chunk
 			}
 			part = types.CompletedPart{PartNumber: &number, ETag: out.CopyPartResult.ETag, ChecksumSHA256: out.CopyPartResult.ChecksumSHA256}
 		} else {
-			part, err = uploadPart(ctx, s, &key, upload.UploadId, io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data))), int64(len(data)), number)
+			part, err = uploadPart(ctx, s, &key, uploadID, io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data))), int64(len(data)), number, confirmed[number])
 			if err != nil {
 				return copyConflict(err)
 			}
@@ -163,7 +167,7 @@ func (s *S3) PutPatch(ctx context.Context, key, revision, id string, patch chunk
 		start = end
 	}
 	_, err = s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
-		Bucket: &s.bucket, Key: &key, UploadId: upload.UploadId, IfMatch: &revision,
+		Bucket: &s.bucket, Key: &key, UploadId: uploadID, IfMatch: &revision,
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
 	})
 	return copyConflict(err)
@@ -204,6 +208,13 @@ func (a *AzureBlob) PutPatch(ctx context.Context, key, revision, id string, patc
 		metadata = make(map[string]*string)
 	}
 	metadata[commitMetadata] = &id
+	var confirmed map[string]int64
+	if _, durable := ctx.Value(uploadCheckpointKey{}).(uploadCheckpoint); durable {
+		confirmed, err = azureUncommittedBlocks(ctx, target)
+		if err != nil {
+			return azureCopyConflict(err)
+		}
+	}
 	blocks := make([]string, 0, 1+(patch.Size-1)/partSize)
 	var token azcore.AccessToken
 	for start := int64(0); start < patch.Size; {
@@ -213,6 +224,14 @@ func (a *AzureBlob) PutPatch(ctx context.Context, key, revision, id string, patc
 			return err
 		}
 		block := patchBlockID(id, len(blocks))
+		if data != nil {
+			block = azureWriteBlockID(id, len(blocks), data)
+		}
+		if confirmed[block] == end-start {
+			blocks = append(blocks, block)
+			start = end
+			continue
+		}
 		if data == nil {
 			if time.Until(token.ExpiresOn) < time.Minute {
 				token, err = a.credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{"https://storage.azure.com/.default"}})
@@ -227,7 +246,7 @@ func (a *AzureBlob) PutPatch(ctx context.Context, key, revision, id string, patc
 				Range:                          blob.HTTPRange{Offset: start, Count: end - start},
 			})
 		} else {
-			_, err = target.StageBlock(ctx, block, readSeekCloser{bytes.NewReader(data)}, nil)
+			_, err = target.StageBlock(ctx, block, readSeekCloser{bytes.NewReader(data)}, &blockblob.StageBlockOptions{TransactionalValidation: blob.TransferValidationTypeComputeCRC64()})
 		}
 		if err != nil {
 			return azureCopyConflict(err)

@@ -108,6 +108,9 @@ func (s *S3) PutIfUnchanged(ctx context.Context, key, revision, commitID string,
 
 func (s *S3) put(ctx context.Context, in *s3.PutObjectInput) error {
 	in.Bucket = &s.bucket
+	if s.nativeAWS {
+		in.ChecksumAlgorithm = types.ChecksumAlgorithmSha256
+	}
 	if _, err := s.client.PutObject(ctx, in); err != nil {
 		return fmt.Errorf("put S3 object %q: %w", aws.ToString(in.Key), err)
 	}

@@ -85,6 +85,9 @@ func promptStorage() (config.StorageSettings, error) {
 	case service.StorageS3:
 		cfg.S3.Bucket = ask("S3 bucket name: ")
 		cfg.S3.Endpoint = ask("S3 endpoint URL [optional, uses SDK default]: ")
+		if cfg.S3.Endpoint != "" {
+			cfg.S3.ConditionalCopyMoves = strings.EqualFold(ask("Enable server-side moves on an endpoint that enforces S3 copy, multipart completion, and delete conditions? [y/N]: "), "y")
+		}
 		cfg.S3.Region = ask("S3 signing region (use auto for Cloudflare R2): ")
 		cfg.S3.AccessKeyID = ask("S3 access key ID: ")
 		var err error

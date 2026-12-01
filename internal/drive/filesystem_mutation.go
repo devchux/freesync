@@ -27,7 +27,10 @@ func (f *filesystem) Unlink(name string) int {
 	if f.activeEdit(key) != nil {
 		return -fuse.EBUSY
 	}
-	if _, ok := f.queue.pending(key); ok {
+	if job, ok := f.queue.pending(key); ok {
+		if job.Directory {
+			return -fuse.EISDIR
+		}
 		return fileStatus(f.queue.discardPending(key))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -57,7 +60,7 @@ func (f *filesystem) Rename(from, to string) int {
 	defer f.mutations.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	entry, err := f.lookupFresh(ctx, from)
+	entry, err := f.lookupRecent(ctx, from)
 	if err != nil {
 		return fileStatus(err)
 	}
@@ -74,7 +77,7 @@ func (f *filesystem) Rename(from, to string) int {
 	if _, ok := f.queue.pending(destination); ok {
 		return -fuse.EBUSY
 	}
-	parent, err := f.lookupFresh(ctx, path.Dir(to))
+	parent, err := f.lookupRecent(ctx, path.Dir(to))
 	if err != nil {
 		return fileStatus(err)
 	}
@@ -82,7 +85,7 @@ func (f *filesystem) Rename(from, to string) int {
 		return -fuse.ENOTDIR
 	}
 	var revision string
-	target, err := f.lookupFresh(ctx, to)
+	target, err := f.lookupRecent(ctx, to)
 	switch {
 	case err == nil:
 		if target.Directory {
@@ -103,7 +106,42 @@ func (f *filesystem) Rename(from, to string) int {
 	if err != nil {
 		return fileStatus(err)
 	}
+	if mover, ok := f.store.(interface {
+		MoveFile(context.Context, storage.FileInfo, string, string) error
+	}); ok && !f.pendingDirectory(parentKey(destination)) {
+		if err := f.queue.reserveRename(source, destination); err != nil {
+			return fileStatus(err)
+		}
+		err := mover.MoveFile(ctx, info, destination, revision)
+		f.queue.releaseRename(source, destination)
+		if !errors.Is(err, storage.ErrNativeMoveUnsupported) {
+			f.invalidateWrite(writeJob{Key: destination, Source: source})
+			return fileStatus(err)
+		}
+	}
+	if mover, ok := f.queue.remote.(copyMoveRemote); ok && mover.CanCopyMove(info.Size) &&
+		!f.pendingDirectory(parentKey(destination)) {
+		err := f.moveByCopy(ctx, writeJob{Key: destination, Revision: revision, Source: source,
+			SourceRevision: info.Revision, Size: info.Size, Modified: info.LastModified})
+		if !errors.Is(err, storage.ErrNativeMoveUnsupported) || errors.Is(err, errJournalUnavailable) {
+			return fileStatus(err)
+		}
+	}
 	return fileStatus(f.stageRename(ctx, info, destination, revision))
+}
+
+// moveByCopy releases the mount lock only after the durable job reserves
+// both paths. Unrelated operations can continue during provider I/O.
+func (f *filesystem) moveByCopy(ctx context.Context, job writeJob) error {
+	unlocked := false
+	err := f.queue.moveByCopy(ctx, job, func() {
+		f.mutations.Unlock()
+		unlocked = true
+	})
+	if unlocked {
+		f.mutations.Lock()
+	}
+	return err
 }
 
 func (f *filesystem) stageRename(ctx context.Context, source storage.FileInfo, destination, revision string) error {
@@ -111,7 +149,14 @@ func (f *filesystem) stageRename(ctx context.Context, source storage.FileInfo, d
 	if err != nil {
 		return err
 	}
-	if err := f.queue.seal(body, f.download(ctx, source, body)); err != nil {
+	if err := f.queue.reserveRename(source.Key, destination); err != nil {
+		return f.queue.seal(body, err)
+	}
+	f.mutations.Unlock()
+	err = f.queue.seal(body, f.download(ctx, source, body))
+	f.mutations.Lock()
+	f.queue.releaseRename(source.Key, destination)
+	if err != nil {
 		return err
 	}
 	job := writeJob{Key: destination, Revision: revision, Source: source.Key, SourceRevision: source.Revision,

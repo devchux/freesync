@@ -241,6 +241,8 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 		return nil
 	}
 	switch {
+	case r.Method == http.MethodPost && action == "move-file":
+		return s.moveFile(r, drive, key)
 	case r.Method != http.MethodGet && action == "directory":
 		return s.mutateDirectory(r, drive, key)
 	case r.Method == http.MethodGet && action == "stat":

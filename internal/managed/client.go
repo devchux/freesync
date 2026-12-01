@@ -137,7 +137,7 @@ func (c *Client) Request(ctx context.Context, method, action string, params url.
 	case http.StatusNotFound:
 		return nil, fs.ErrNotExist
 	case http.StatusConflict:
-		if action == "file" || action == "chunk-plan" || action == "read" || action == "restore" {
+		if action == "move-file" || action == "file" || action == "chunk-plan" || action == "read" || action == "restore" {
 			return nil, storage.ErrFileChanged
 		}
 		return nil, fs.ErrExist
@@ -246,8 +246,31 @@ func (c *Client) MakeDirectory(ctx context.Context, key string) error {
 	return c.mutateDirectory(ctx, http.MethodPut, key, "")
 }
 
+func (c *Client) CommitDirectory(ctx context.Context, key, id string, _ bool) error {
+	response, err := c.Request(ctx, http.MethodPut, "directory", url.Values{"path": {key}, "commit": {id}}, nil)
+	if err != nil {
+		return err
+	}
+	return response.Close()
+}
+
 func (c *Client) RemoveDirectory(ctx context.Context, key string) error {
 	return c.mutateDirectory(ctx, http.MethodDelete, key, "")
+}
+
+func (c *Client) MoveFile(ctx context.Context, source storage.FileInfo, destination, revision string) error {
+	params := url.Values{"path": {source.Key}, "destination": {destination},
+		"sourceRevision": {source.Revision}, "revision": {revision}}
+	response, err := c.Request(ctx, http.MethodPost, "move-file", params, nil)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Older servers do not implement this route. Current servers return
+		// a conflict when the source revision no longer exists.
+		return storage.ErrNativeMoveUnsupported
+	}
+	if err != nil {
+		return err
+	}
+	return response.Close()
 }
 
 func (c *Client) RenameDirectory(ctx context.Context, key, destination string) error {

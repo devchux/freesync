@@ -356,8 +356,15 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 	if err := alice.MakeDirectory(ctx, "empty"); err != nil {
 		t.Fatal(err)
 	}
-	if err := alice.MakeDirectory(ctx, "empty/nested"); err != nil {
+	const directoryCommit = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	if err := alice.CommitDirectory(ctx, "empty/nested", directoryCommit, false); err != nil {
 		t.Fatal(err)
+	}
+	if err := alice.CommitDirectory(ctx, "empty/nested", directoryCommit, true); err != nil {
+		t.Fatalf("replay directory creation: %v", err)
+	}
+	if err := alice.CommitDirectory(ctx, "empty/nested", "BCDEFGHIJKLMNOPQRSTUVWXYZA", false); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("competing directory creation: %v", err)
 	}
 	if err := alice.RemoveDirectory(ctx, "empty"); !errors.Is(err, storage.ErrDirectoryNotEmpty) {
 		t.Fatalf("remove populated directory: %v", err)
@@ -384,6 +391,23 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 	}
 	if _, err := alice.Stat(ctx, "rename-source/file.txt"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("stat old path: %v", err)
+	}
+
+	if err := alice.MoveFile(ctx, afterMove, "rename-dest/file2.txt", "stale-destination"); !errors.Is(err, storage.ErrFileChanged) {
+		t.Fatalf("move with stale destination: %v", err)
+	}
+	if err := alice.MoveFile(ctx, afterMove, "rename-dest/file2.txt", ""); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := alice.Stat(ctx, "rename-dest/file2.txt")
+	if err != nil || moved.Revision != afterMove.Revision || moved.Size != afterMove.Size {
+		t.Fatalf("metadata-only file move = %+v, %v", moved, err)
+	}
+	if _, err := alice.Stat(ctx, "rename-dest/file.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stat previous file path: %v", err)
+	}
+	if err := alice.MoveFile(ctx, afterMove, "rename-dest/file3.txt", ""); !errors.Is(err, storage.ErrFileChanged) {
+		t.Fatalf("move with stale source: %v", err)
 	}
 
 	backup := request(admin, http.MethodGet, "backup", nil)

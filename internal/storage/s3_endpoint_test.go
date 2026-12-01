@@ -37,3 +37,54 @@ func TestS3CustomEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCompatibleEndpointMultipartMoveConditions(t *testing.T) {
+	var parts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		switch {
+		case r.Method == http.MethodHead && r.URL.Path == "/bucket/old":
+			if r.Header.Get("If-Match") != `"source"` {
+				t.Error("source HEAD was unconditional")
+			}
+			w.Header().Set("Content-Length", "6000000000")
+		case r.Method == http.MethodPost && r.URL.Query().Has("uploads"):
+			if r.Header.Get("x-amz-meta-freesync_commit") != "move-id" {
+				t.Error("multipart destination has no replay marker")
+			}
+			_, _ = w.Write([]byte("<InitiateMultipartUploadResult><UploadId>test-upload</UploadId></InitiateMultipartUploadResult>"))
+		case r.Method == http.MethodPut && r.URL.Query().Has("partNumber"):
+			parts++
+			if r.Header.Get("x-amz-copy-source-if-match") != `"source"` ||
+				r.Header.Get("x-amz-copy-source-range") == "" || r.Header.Get("x-amz-copy-source") != "bucket/old" {
+				t.Error("part copy is missing source conditions or range")
+			}
+			_, _ = w.Write([]byte("<CopyPartResult><ETag>part</ETag></CopyPartResult>"))
+		case r.Method == http.MethodPost && r.URL.Query().Get("uploadId") == "test-upload":
+			if r.Header.Get("If-None-Match") != "*" {
+				t.Error("multipart completion was unconditional")
+			}
+			_, _ = w.Write([]byte("<CompleteMultipartUploadResult><ETag>new</ETag></CompleteMultipartUploadResult>"))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	store, err := NewS3(t.Context(), "bucket", server.URL, "custom-region",
+		aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.CanCopyMove(6_000_000_000) {
+		t.Fatal("custom endpoint enabled server-side moves without opt-in")
+	}
+	store.EnableConditionalCopy()
+	if err := store.CopyMove(t.Context(), "old", `"source"`, "new", "", "move-id"); err != nil {
+		t.Fatal(err)
+	}
+	if parts <= 1 {
+		t.Fatalf("copied only %d parts", parts)
+	}
+}

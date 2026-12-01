@@ -43,6 +43,7 @@ type filesystem struct {
 	fuse.FileSystemBase
 	store       driveReader
 	directories *cache.Cache[string, []service.DriveEntry]
+	recentDirs  *cache.Cache[string, []service.DriveEntry]
 	metadata    *cache.Cache[string, storage.FileInfo]
 	data        *cache.Cache[rangeKey, []byte]
 	mu          sync.Mutex
@@ -75,7 +76,8 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 			return err
 		}
 		files.queue = queue
-		queue.invalidate = files.refresh
+		files.recentDirs = cache.New[string, []service.DriveEntry](2*time.Second, 64)
+		queue.invalidate = files.invalidateWrite
 		mode = "writable"
 		defer func() {
 			if files.stopWrites != nil {
@@ -126,9 +128,36 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 }
 
 func (f *filesystem) refresh() {
-	f.directories.Clear()
-	f.metadata.Clear()
-	f.data.Clear()
+	for _, listings := range []*cache.Cache[string, []service.DriveEntry]{f.directories, f.recentDirs} {
+		if listings != nil {
+			listings.Clear()
+		}
+	}
+	if f.metadata != nil {
+		f.metadata.Clear()
+	}
+	if f.data != nil {
+		f.data.Clear()
+	}
+}
+
+func (f *filesystem) invalidateWrite(job writeJob) {
+	if len(job.Tree) > 0 {
+		f.refresh()
+		return
+	}
+	for _, key := range []string{job.Key, job.Source} {
+		if key == "" {
+			continue
+		}
+		f.directories.Delete(parentKey(key))
+		f.recentDirs.Delete(parentKey(key))
+		f.metadata.Delete(key)
+		if job.Directory {
+			f.directories.Delete(key)
+			f.recentDirs.Delete(key)
+		}
+	}
 }
 
 func (f *filesystem) readMountCommands() {
@@ -142,9 +171,30 @@ func (f *filesystem) readMountCommands() {
 }
 
 func (f *filesystem) readDirectory(ctx context.Context, dir string) ([]service.DriveEntry, error) {
+	if !f.directories.Enabled() && f.recentDirs.Enabled() {
+		return f.readRecentDirectory(ctx, dir)
+	}
 	return f.directories.Load(dir, func() ([]service.DriveEntry, error) {
 		return f.store.ReadDir(ctx, dir)
 	})
+}
+
+func (f *filesystem) readRecentDirectory(ctx context.Context, dir string) ([]service.DriveEntry, error) {
+	return f.recentDirs.Load(dir, func() ([]service.DriveEntry, error) {
+		return f.store.ReadDir(ctx, dir)
+	})
+}
+
+func (f *filesystem) pendingDirectory(key string) bool {
+	if key == "" || f.queue == nil {
+		return false
+	}
+	job, ok := f.queue.pending(key)
+	return ok && job.Directory
+}
+
+func (f *filesystem) lookupRecent(ctx context.Context, name string) (service.DriveEntry, error) {
+	return f.lookupEntry(ctx, name, f.readRecentDirectory)
 }
 
 func (f *filesystem) Init() {
@@ -192,6 +242,10 @@ func fileStatus(err error) int {
 	switch {
 	case errors.As(err, &mountErr):
 		return int(mountErr)
+	case errors.Is(err, storage.ErrNativeMoveUnsupported):
+		return -fuse.ENOTSUP
+	case errors.Is(err, errEditDirectory):
+		return -fuse.EISDIR
 	case errors.Is(err, fs.ErrExist):
 		return -fuse.EEXIST
 	case err == nil:
@@ -236,7 +290,7 @@ func (file *openFile) entry() service.DriveEntry {
 }
 
 func (job writeJob) entry() service.DriveEntry {
-	return service.DriveEntry{Name: path.Base(job.Key), File: job.object()}
+	return service.DriveEntry{Name: path.Base(job.Key), File: job.object(), Directory: job.Directory}
 }
 
 func (f *filesystem) localEntry(key string) (service.DriveEntry, bool) {
@@ -244,14 +298,17 @@ func (f *filesystem) localEntry(key string) (service.DriveEntry, bool) {
 		return file.entry(), true
 	}
 	job, ok := f.queue.pending(key)
-	if ok && job.Key == key && job.Body != "" {
+	if job.CopyMove {
+		return service.DriveEntry{}, false
+	}
+	if ok && job.Key == key && (job.Body != "" || job.Directory) {
 		return job.entry(), true
 	}
 	// A queued delete or rename source hides the remote entry.
 	return service.DriveEntry{}, ok
 }
 
-Cafunc (f *filesystem) lookup(ctx context.Context, name string) (service.DriveEntry, error) {
+func (f *filesystem) lookup(ctx context.Context, name string) (service.DriveEntry, error) {
 	return f.lookupEntry(ctx, name, f.readDirectory)
 }
 
@@ -272,7 +329,11 @@ func (f *filesystem) lookupEntry(ctx context.Context, name string, list func(con
 			return entry, nil
 		}
 	}
-	entries, err := list(ctx, strings.TrimPrefix(path.Dir(name), "/"))
+	dir := strings.TrimPrefix(path.Dir(name), "/")
+	if f.pendingDirectory(dir) {
+		return service.DriveEntry{}, fs.ErrNotExist
+	}
+	entries, err := list(ctx, dir)
 	if err != nil {
 		return service.DriveEntry{}, err
 	}
@@ -321,22 +382,31 @@ func (f *filesystem) setAttributes(stat *fuse.Stat_t, entry service.DriveEntry) 
 }
 
 func (f *filesystem) entries(ctx context.Context, dir string) ([]service.DriveEntry, error) {
-	entries, err := f.readDirectory(ctx, dir)
-	if err != nil || f.queue == nil {
-		return entries, err
+	if f.queue == nil {
+		return f.readDirectory(ctx, dir)
+	}
+	pending, jobs := f.queue.changes(dir)
+	var entries []service.DriveEntry
+	if !pending {
+		var err error
+		entries, err = f.readDirectory(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		_, jobs = f.queue.changes(dir)
 	}
 	merged := make(map[string]service.DriveEntry, len(entries))
 	for _, entry := range entries {
 		merged[entry.Name] = entry
 	}
-	for _, job := range f.queue.changes(dir) {
+	for _, job := range jobs {
 		if job.Source != "" && parentKey(job.Source) == dir {
 			delete(merged, path.Base(job.Source))
 		}
 		if parentKey(job.Key) != dir {
 			continue
 		}
-		if job.Body != "" {
+		if job.Body != "" || job.Directory {
 			entry := job.entry()
 			merged[entry.Name] = entry
 		} else {

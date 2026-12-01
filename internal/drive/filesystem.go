@@ -47,7 +47,10 @@ type filesystem struct {
 	next         uint64
 	open         map[uint64]*openFile
 	queue        *writeQueue
+	cloud        cloudWriteRemote
 	mutations    sync.Mutex
+	attributeMu  sync.RWMutex
+	attributes   map[string]mountAttributes
 	writers      map[string]*openFile
 	stopWrites   func()
 	onMount      func()
@@ -55,6 +58,12 @@ type filesystem struct {
 
 func mount(ctx context.Context, store MountStorage, location, options, runtimeName string, writes *WriteConfig, cacheConfig cache.Config, ready func(string)) (err error) {
 	files := &filesystem{store: store, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+	if writes != nil {
+		files.cloud, _ = store.(cloudWriteRemote)
+		if files.cloud != nil {
+			cacheConfig.DiskPath = ""
+		}
+	}
 	files.directories = cache.New[string, []service.DriveEntry](cacheConfig.MetadataTTL, 64)
 	files.metadata = cache.New[string, storage.FileInfo](cacheConfig.MetadataTTL, 1024)
 	files.metadataTTL = cacheConfig.MetadataTTL
@@ -81,20 +90,22 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 		if !store.WritableMount() {
 			return errors.New("this storage does not support writable mounting")
 		}
-		queue, err := openWriteQueue(writes.SpoolDir, store, writes.Database)
-		if err != nil {
-			return err
-		}
-		files.queue = queue
 		files.recentDirs = cache.New[string, []service.DriveEntry](2*time.Second, 64)
-		queue.invalidate = files.invalidateWrite
-		mode = "writable"
-		defer func() {
-			if files.stopWrites != nil {
-				files.stopWrites()
+		if files.cloud == nil {
+			queue, err := openWriteQueue(writes.SpoolDir, store, writes.Database)
+			if err != nil {
+				return err
 			}
-			queue.close()
-		}()
+			files.queue = queue
+			queue.invalidate = files.invalidateWrite
+			defer func() {
+				if files.stopWrites != nil {
+					files.stopWrites()
+				}
+				queue.close()
+			}()
+		}
+		mode = "writable"
 		if runtime.GOOS != "windows" {
 			options += ",default_permissions"
 		}
@@ -119,7 +130,7 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 	if runtime.GOOS == "linux" {
 		host.SetDirectIO(true)
 	}
-	if files.queue != nil {
+	if files.writable() {
 		host.SetCapOpenTrunc(true)
 	}
 	defer func() {
@@ -317,6 +328,9 @@ func fileStatus(err error) int {
 }
 
 func visibleName(name string) bool {
+	if runtime.GOOS == "darwin" && (strings.HasPrefix(name, "._") || name == ".DS_Store") {
+		return false
+	}
 	if runtime.GOOS != "windows" {
 		return true
 	}
@@ -330,6 +344,9 @@ func (j writeJob) object() storage.Object {
 }
 
 func (file *openFile) entry() service.DriveEntry {
+	if file.cloud != nil {
+		return file.cloud.entry()
+	}
 	object := file.info.Object
 	if file.local != nil {
 		if info, err := file.local.Stat(); err == nil {
@@ -346,6 +363,9 @@ func (job writeJob) entry() service.DriveEntry {
 func (f *filesystem) localEntry(key string) (service.DriveEntry, bool) {
 	if file := f.activeEdit(key); file != nil {
 		return file.entry(), true
+	}
+	if f.queue == nil {
+		return service.DriveEntry{}, false
 	}
 	job, ok := f.queue.pending(key)
 	if job.CopyMove {
@@ -371,7 +391,7 @@ func (f *filesystem) lookupEntry(ctx context.Context, name string, list func(con
 		return service.DriveEntry{Directory: true}, nil
 	}
 	key := strings.TrimPrefix(name, "/")
-	if visibleName(path.Base(name)) && f.queue != nil {
+	if visibleName(path.Base(name)) && f.writable() {
 		if entry, handled := f.localEntry(key); handled {
 			if entry.Name == "" {
 				return service.DriveEntry{}, fs.ErrNotExist
@@ -398,6 +418,7 @@ func (f *filesystem) lookupEntry(ctx context.Context, name string, list func(con
 func (f *filesystem) Getattr(name string, stat *fuse.Stat_t, handle uint64) int {
 	if file := f.handle(handle); file != nil {
 		f.setAttributes(stat, file.entry())
+		f.applyMountAttributes(name, stat)
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -407,6 +428,7 @@ func (f *filesystem) Getattr(name string, stat *fuse.Stat_t, handle uint64) int 
 		return fileStatus(err)
 	}
 	f.setAttributes(stat, entry)
+	f.applyMountAttributes(name, stat)
 	return 0
 }
 
@@ -417,13 +439,13 @@ func (f *filesystem) setAttributes(stat *fuse.Stat_t, entry service.DriveEntry) 
 	if entry.Directory {
 		stat.Mode = fuse.S_IFDIR | 0o555
 		stat.Nlink = 2
-		if f.queue != nil {
+		if f.writable() {
 			stat.Mode = fuse.S_IFDIR | 0o700
 		}
 		return
 	}
 	stat.Mode = fuse.S_IFREG | 0o444
-	if f.queue != nil {
+	if f.writable() {
 		stat.Mode = fuse.S_IFREG | 0o600
 	}
 	stat.Nlink = 1
@@ -432,18 +454,24 @@ func (f *filesystem) setAttributes(stat *fuse.Stat_t, entry service.DriveEntry) 
 }
 
 func (f *filesystem) entries(ctx context.Context, dir string) ([]service.DriveEntry, error) {
-	if f.queue == nil {
+	if !f.writable() {
 		return f.readDirectory(ctx, dir)
 	}
-	pending, jobs := f.queue.changes(dir)
 	var entries []service.DriveEntry
+	var jobs []writeJob
+	var pending bool
+	if f.queue != nil {
+		pending, jobs = f.queue.changes(dir)
+	}
 	if !pending {
 		var err error
 		entries, err = f.readDirectory(ctx, dir)
 		if err != nil {
 			return nil, err
 		}
-		_, jobs = f.queue.changes(dir)
+		if f.queue != nil {
+			_, jobs = f.queue.changes(dir)
+		}
 	}
 	merged := make(map[string]service.DriveEntry, len(entries))
 	for _, entry := range entries {
@@ -509,6 +537,10 @@ func (f *filesystem) Open(name string, flags int) (int, uint64) {
 	if flags&(fuse.O_ACCMODE|fuse.O_TRUNC) != fuse.O_RDONLY {
 		return f.openWritable(name, flags, false)
 	}
+	if f.cloud != nil {
+		f.mutations.Lock()
+		defer f.mutations.Unlock()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	entry, err := f.lookup(ctx, name)
@@ -517,6 +549,11 @@ func (f *filesystem) Open(name string, flags int) (int, uint64) {
 	}
 	if entry.Directory {
 		return -fuse.EISDIR, 0
+	}
+	if f.cloud != nil {
+		if edit := f.activeEdit(entry.File.Key); edit != nil {
+			return 0, f.addHandle(&openFile{cloud: edit.cloud})
+		}
 	}
 	if f.queue != nil {
 		if edit := f.activeEdit(entry.File.Key); edit != nil {
@@ -547,6 +584,11 @@ func (f *filesystem) Read(_ string, buffer []byte, offset int64, handle uint64) 
 	file := f.handle(handle)
 	if file == nil {
 		return -fuse.EBADF
+	}
+	if file.cloud != nil {
+		f.mutations.Lock()
+		defer f.mutations.Unlock()
+		return f.readCloud(file.cloud, buffer, offset)
 	}
 	if file.delta != nil {
 		f.mutations.Lock()
@@ -593,7 +635,7 @@ func (f *filesystem) addHandle(file *openFile) uint64 {
 	defer f.mu.Unlock()
 	f.next++
 	f.open[f.next] = file
-	if file.edit != nil {
+	if file.edit != nil || file.cloudWriter {
 		f.writers[file.info.Key] = file
 	}
 	return f.next

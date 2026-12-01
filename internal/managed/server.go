@@ -274,6 +274,11 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 		return nil
 	}
 	switch {
+	case action == "write-session":
+		if !writable {
+			return fs.ErrPermission
+		}
+		return s.writeSession(w, r, drive, member, key)
 	case r.Method == http.MethodPost && action == "move-file":
 		return s.moveFile(r, drive, key)
 	case r.Method != http.MethodGet && action == "directory":
@@ -408,6 +413,10 @@ func (s *Server) commit(r *http.Request, drive, member, key string, writeBody fu
 }
 
 func (s *Server) publish(r *http.Request, drive, member, key string, write func(database.ManagedFile, func(bool) (string, error)) (string, int64, error)) error {
+	return s.publishWithReceipt(r, drive, member, key, write, nil)
+}
+
+func (s *Server) publishWithReceipt(r *http.Request, drive, member, key string, write func(database.ManagedFile, func(bool) (string, error)) (string, int64, error), receipt func(database.ManagedQueries, string) error) error {
 	ctx := r.Context()
 	base, id := r.URL.Query().Get("revision"), r.URL.Query().Get("commit")
 	deleting := r.Method == http.MethodDelete
@@ -514,6 +523,11 @@ func (s *Server) publish(r *http.Request, drive, member, key string, write func(
 				return err
 			}
 		} else if err := queries.InsertManagedReclaim(ctx, revision); err != nil {
+			return err
+		}
+	}
+	if receipt != nil {
+		if err := receipt(queries, next); err != nil {
 			return err
 		}
 	}

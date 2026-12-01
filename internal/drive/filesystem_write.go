@@ -22,11 +22,13 @@ import (
 )
 
 type openFile struct {
-	pattern cache.ReadPattern
-	info    storage.FileInfo
-	local   *os.File
-	edit    *workingEdit
-	delta   *writeDelta
+	pattern     cache.ReadPattern
+	info        storage.FileInfo
+	local       *os.File
+	edit        *workingEdit
+	delta       *writeDelta
+	cloud       *cloudEdit
+	cloudWriter bool
 }
 
 type workingEdit struct {
@@ -41,7 +43,7 @@ func (f *filesystem) Create(name string, flags int, _ uint32) (int, uint64) {
 }
 
 func (f *filesystem) openWritable(name string, flags int, create bool) (int, uint64) {
-	if f.queue == nil {
+	if !f.writable() {
 		return -fuse.EROFS, 0
 	}
 	f.mutations.Lock()
@@ -56,6 +58,9 @@ func (f *filesystem) beginEdit(name string, flags int, create bool) (int, uint64
 	}
 	if f.activeEdit(key) != nil {
 		return -fuse.EBUSY, 0
+	}
+	if f.cloud != nil {
+		return f.beginCloudEdit(name, key, flags, create)
 	}
 	previous, job, err := f.queue.beginEdit(key)
 	if errors.Is(err, errEditDirectory) && create && flags&fuse.O_EXCL != 0 {
@@ -181,12 +186,15 @@ func (f *filesystem) handle(id uint64) *openFile {
 }
 
 func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) int {
-	if f.queue == nil {
+	if !f.writable() {
 		return -fuse.EROFS
 	}
 	f.mutations.Lock()
 	defer f.mutations.Unlock()
 	file := f.handle(handle)
+	if file != nil && file.cloudWriter {
+		return f.writeCloud(file.cloud, data, offset)
+	}
 	if file == nil || file.edit == nil {
 		return -fuse.EBADF
 	}
@@ -249,6 +257,9 @@ func (f *filesystem) Fsync(name string, _ bool, handle uint64) int {
 }
 
 func (f *filesystem) flush(file *openFile) error {
+	if file != nil && file.cloudWriter {
+		return f.publishCloud(file.cloud)
+	}
 	if file == nil || file.edit == nil {
 		return nil
 	}
@@ -279,6 +290,16 @@ func (f *filesystem) release(handle uint64) int {
 	file := f.handle(handle)
 	if file == nil {
 		return 0
+	}
+	if file.cloud != nil {
+		err := f.flush(file)
+		f.mu.Lock()
+		delete(f.open, handle)
+		if file.cloudWriter {
+			delete(f.writers, file.info.Key)
+		}
+		f.mu.Unlock()
+		return fileStatus(err)
 	}
 	var err error
 	var handedOff, closed bool
@@ -317,7 +338,7 @@ func (f *filesystem) release(handle uint64) int {
 }
 
 func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
-	if f.queue == nil {
+	if !f.writable() {
 		return -fuse.EROFS
 	}
 	if size < 0 {
@@ -340,6 +361,16 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 			return f.release(id)
 		}
 		handle, file = id, f.handle(id)
+	}
+	if file.cloudWriter {
+		err := f.truncateCloud(file.cloud, size)
+		if temporary {
+			status := f.release(handle)
+			if err == nil {
+				return status
+			}
+		}
+		return fileStatus(err)
 	}
 	if file.edit == nil {
 		return -fuse.EBADF

@@ -5,6 +5,7 @@ package drive
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -73,5 +74,39 @@ func TestNativeMountRoundTrip(t *testing.T) {
 	data, err := os.ReadFile(name)
 	if err != nil || string(data) != "durable content" {
 		t.Fatalf("read through native mount = %q, %v", data, err)
+	}
+	if os.Getenv("FREESYNC_TEST_NATIVE_COPY") == "1" {
+		t.Run("CopyMetadataOperations", func(t *testing.T) {
+			file, err := os.Create(filepath.Join(root+string(os.PathSeparator), "copy-metadata.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if err := file.Truncate(0); err != nil {
+				t.Error(err)
+			}
+			if err := os.Chtimes(file.Name(), time.Now(), time.Now()); err != nil {
+				t.Error(err)
+			}
+			if err := file.Chmod(0o644); err != nil {
+				t.Error(err)
+			}
+		})
+		t.Run("NodeCopyFromLocalDisk", func(t *testing.T) {
+			source := filepath.Join(dir, "template.txt")
+			const contents = "generated project template\n"
+			if err := os.WriteFile(source, []byte(contents), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			destination := filepath.Join(root+string(os.PathSeparator), "template.txt")
+			cmd := exec.CommandContext(ctx, "node", "-e", `require('node:fs').copyFileSync(process.argv[1], process.argv[2])`, source, destination)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("copy from local disk into mount: %v\n%s", err, output)
+			}
+			data, err := os.ReadFile(destination)
+			if err != nil || string(data) != contents {
+				t.Fatalf("copied file = %q, %v", data, err)
+			}
+		})
 	}
 }

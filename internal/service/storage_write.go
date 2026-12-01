@@ -182,18 +182,30 @@ func (s *Storage) CanCopyMove(size int64) bool {
 }
 
 func (s *Storage) CopyMove(ctx context.Context, source, sourceRevision, destination, revision, id string, replay bool) error {
+	if replay && s.hasCommit(ctx, destination, id) {
+		return nil
+	}
+	if !s.CanCopyMove(0) && strings.HasSuffix(source, "/") && strings.HasSuffix(destination, "/") {
+		info, err := s.Stat(ctx, source)
+		if err != nil {
+			return err
+		}
+		if info.Revision != sourceRevision {
+			return storage.ErrFileChanged
+		}
+		if emptyDirectoryMarker(source, info.Size) {
+			return s.CommitWrite(ctx, destination, revision, id, replay, strings.NewReader(""))
+		}
+	}
 	mover, ok := s.backend.(copyMover)
 	if !ok {
 		return storage.ErrNativeMoveUnsupported
-	}
-	if replay && s.hasCommit(ctx, destination, id) {
-		return nil
 	}
 	return mover.CopyMove(ctx, source, sourceRevision, destination, revision, id)
 }
 
 func (s *Storage) FinishCopyMove(ctx context.Context, source, sourceRevision, destination, id string) error {
-	if !s.CanCopyMove(0) {
+	if !s.WritableMount() {
 		return fs.ErrPermission
 	}
 	file, err := s.Stat(ctx, destination)

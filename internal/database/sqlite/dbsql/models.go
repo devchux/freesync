@@ -98,6 +98,25 @@ type ManagedVersion struct {
 	Retired  int64
 }
 
+type ManagedWriteBlock struct {
+	SessionID      string
+	SequenceNumber int64
+	ByteOffset     int64
+	ByteLength     int64
+	ObjectKey      string
+}
+
+type ManagedWriteSession struct {
+	ID                string
+	Drive             string
+	Member            string
+	Path              string
+	BaseRevision      string
+	NextSequence      int64
+	ExpiresAt         int64
+	PublishedRevision string
+}
+
 type WriteQueueJob struct {
 	QueueID string
 	JobID   string

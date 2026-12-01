@@ -137,7 +137,7 @@ func (c *Client) Request(ctx context.Context, method, action string, params url.
 	case http.StatusNotFound:
 		return nil, fs.ErrNotExist
 	case http.StatusConflict:
-		if action == "move-file" || action == "file" || action == "chunk-plan" || action == "read" || action == "restore" {
+		if action == "move-file" || action == "file" || action == "chunk-plan" || action == "read" || action == "restore" || action == "write-session" {
 			return nil, storage.ErrFileChanged
 		}
 		return nil, fs.ErrExist

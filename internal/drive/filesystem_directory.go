@@ -31,8 +31,8 @@ func (f *filesystem) Rmdir(name string) int {
 	return f.mutateDirectory(name, false)
 }
 
-func (f *filesystem) mutateDirectory(name string, create bool) int {
-	if f.queue == nil {
+func (f *filesystem) mutateDirectory(name string, create bool) (status int) {
+	if !f.writable() {
 		return -fuse.EROFS
 	}
 	writer, ok := f.store.(directoryWriter)
@@ -45,6 +45,11 @@ func (f *filesystem) mutateDirectory(name string, create bool) int {
 	}
 	f.mutations.Lock()
 	defer f.mutations.Unlock()
+	defer func() {
+		if !create && status == 0 {
+			f.moveMountAttributes(name, "")
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -65,6 +70,9 @@ func (f *filesystem) mutateDirectory(name string, create bool) int {
 		}
 		if f.directoryBusy(key) {
 			return -fuse.EBUSY
+		}
+		if f.cloud != nil {
+			return f.directoryResult(writer.MakeDirectory(ctx, key))
 		}
 		return fileStatus(f.queue.enqueue(writeJob{Key: key, Directory: true, Modified: time.Now()}))
 	}
@@ -94,6 +102,9 @@ func (f *filesystem) renameDirectory(ctx context.Context, from, to string) int {
 		if !errors.Is(err, storage.ErrNativeMoveUnsupported) {
 			return f.directoryResult(err)
 		}
+	}
+	if f.queue == nil {
+		return -fuse.ENOTSUP
 	}
 	planner, ok := f.store.(interface {
 		PlanDirectoryMove(context.Context, string, string) ([]storage.MoveObject, error)
@@ -126,6 +137,16 @@ func (f *filesystem) directoryResult(err error) int {
 }
 
 func (f *filesystem) directoryBusy(key string) bool {
+	if f.cloud != nil {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for name := range f.writers {
+			if name == key || strings.HasPrefix(name, key+"/") {
+				return true
+			}
+		}
+		return false
+	}
 	f.queue.mu.Lock()
 	defer f.queue.mu.Unlock()
 	prefix := key + "/"

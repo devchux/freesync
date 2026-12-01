@@ -96,7 +96,7 @@ func (s *Storage) RemoveBrowserDirectory(ctx context.Context, key string) error 
 
 // PlanDirectoryMove captures an object-store prefix before the first mutation.
 func (s *Storage) PlanDirectoryMove(ctx context.Context, source, destination string) ([]storage.MoveObject, error) {
-	if !s.CanCopyMove(0) {
+	if !s.WritableMount() {
 		return nil, storage.ErrNativeMoveUnsupported
 	}
 	if _, err := s.Stat(ctx, destination); err == nil {
@@ -132,12 +132,16 @@ func (s *Storage) PlanDirectoryMove(ctx context.Context, source, destination str
 		if info.Revision == "" || info.Revision == "*" {
 			return nil, storage.ErrFileChanged
 		}
-		if !s.CanCopyMove(info.Size) {
+		if !s.CanCopyMove(info.Size) && !emptyDirectoryMarker(object.Key, info.Size) {
 			return nil, storage.ErrNativeMoveUnsupported
 		}
 		plan = append(plan, storage.MoveObject{Source: object.Key, Destination: destination + "/" + suffix, Revision: info.Revision})
 	}
 	return plan, nil
+}
+
+func emptyDirectoryMarker(key string, size int64) bool {
+	return size == 0 && strings.HasSuffix(key, "/")
 }
 
 func (s *Storage) CheckDirectoryMoveSource(ctx context.Context, source string) error {

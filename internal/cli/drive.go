@@ -287,7 +287,9 @@ func runDriveMount(args []string) error {
 		return fmt.Errorf("unknown drive backend %q", cfg.Backend)
 	}
 	var writes *drive.WriteConfig
-	if *writable {
+	if *writable && cfg.Backend == "managed" {
+		writes = &drive.WriteConfig{}
+	} else if *writable {
 		db, err := config.MountDatabaseConfig(path)
 		if err != nil {
 			return err

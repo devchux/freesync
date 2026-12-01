@@ -17,21 +17,28 @@ import (
 	"github.com/winfsp/cgofuse/fuse"
 )
 
-func (f *filesystem) Unlink(name string) int {
-	if f.queue == nil {
+func (f *filesystem) Unlink(name string) (status int) {
+	if !f.writable() {
 		return -fuse.EROFS
 	}
 	f.mutations.Lock()
 	defer f.mutations.Unlock()
+	defer func() {
+		if status == 0 {
+			f.moveMountAttributes(name, "")
+		}
+	}()
 	key := strings.TrimPrefix(name, "/")
 	if f.activeEdit(key) != nil {
 		return -fuse.EBUSY
 	}
-	if job, ok := f.queue.pending(key); ok {
-		if job.Directory {
-			return -fuse.EISDIR
+	if f.queue != nil {
+		if job, ok := f.queue.pending(key); ok {
+			if job.Directory {
+				return -fuse.EISDIR
+			}
+			return fileStatus(f.queue.discardPending(key))
 		}
-		return fileStatus(f.queue.discardPending(key))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -46,11 +53,14 @@ func (f *filesystem) Unlink(name string) int {
 	if err != nil {
 		return fileStatus(err)
 	}
+	if f.cloud != nil {
+		return f.directoryResult(f.store.(writeRemote).CommitDelete(ctx, key, info.Revision))
+	}
 	return fileStatus(f.queue.enqueue(writeJob{Key: key, Revision: info.Revision}))
 }
 
-func (f *filesystem) Rename(from, to string) int {
-	if f.queue == nil {
+func (f *filesystem) Rename(from, to string) (status int) {
+	if !f.writable() {
 		return -fuse.EROFS
 	}
 	if !visibleName(path.Base(to)) || to == "/" {
@@ -58,6 +68,11 @@ func (f *filesystem) Rename(from, to string) int {
 	}
 	f.mutations.Lock()
 	defer f.mutations.Unlock()
+	defer func() {
+		if status == 0 && from != to {
+			f.moveMountAttributes(from, to)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	entry, err := f.lookupRecent(ctx, from)
@@ -74,8 +89,10 @@ func (f *filesystem) Rename(from, to string) int {
 	if f.activeEdit(source) != nil || f.activeEdit(destination) != nil {
 		return -fuse.EBUSY
 	}
-	if _, ok := f.queue.pending(destination); ok {
-		return -fuse.EBUSY
+	if f.queue != nil {
+		if _, ok := f.queue.pending(destination); ok {
+			return -fuse.EBUSY
+		}
 	}
 	parent, err := f.lookupRecent(ctx, path.Dir(to))
 	if err != nil {
@@ -99,8 +116,10 @@ func (f *filesystem) Rename(from, to string) int {
 	case !errors.Is(err, fs.ErrNotExist):
 		return fileStatus(err)
 	}
-	if _, ok := f.queue.pending(source); ok {
-		return fileStatus(f.queue.movePending(source, destination, revision))
+	if f.queue != nil {
+		if _, ok := f.queue.pending(source); ok {
+			return fileStatus(f.queue.movePending(source, destination, revision))
+		}
 	}
 	info, err := f.editableFile(ctx, source)
 	if err != nil {
@@ -109,6 +128,9 @@ func (f *filesystem) Rename(from, to string) int {
 	if mover, ok := f.store.(interface {
 		MoveFile(context.Context, storage.FileInfo, string, string) error
 	}); ok && !f.pendingDirectory(parentKey(destination)) {
+		if f.cloud != nil {
+			return f.directoryResult(mover.MoveFile(ctx, info, destination, revision))
+		}
 		if err := f.queue.reserveRename(source, destination); err != nil {
 			return fileStatus(err)
 		}
@@ -118,6 +140,9 @@ func (f *filesystem) Rename(from, to string) int {
 			f.invalidateWrite(writeJob{Key: destination, Source: source})
 			return fileStatus(err)
 		}
+	}
+	if f.queue == nil {
+		return -fuse.ENOTSUP
 	}
 	if mover, ok := f.queue.remote.(copyMoveRemote); ok && mover.CanCopyMove(info.Size) &&
 		!f.pendingDirectory(parentKey(destination)) {

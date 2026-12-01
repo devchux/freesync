@@ -24,7 +24,7 @@ func MountWithContext(ctx context.Context, store MountStorage, writes *WriteConf
 		return err
 	}
 	if runtime.GOOS == "darwin" {
-		return mount(ctx, store, location, "volname=FreeSync", "macFUSE", writes, cacheConfig, ready)
+		return mount(ctx, store, location, "volname=FreeSync,noappledouble", "macFUSE", writes, cacheConfig, ready)
 	}
 	return mount(ctx, store, location, "fsname=FreeSync", "FUSE 3", writes, cacheConfig, ready)
 }

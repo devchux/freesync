@@ -140,7 +140,7 @@ func (s *Server) driveAccount(r *http.Request, drive, action string) (Account, b
 		return Account{}, false, sql.ErrNoRows
 	}
 	switch action {
-	case "access", "list", "list-directory", "stat", "read", "file", "directory", "patch-support", "chunk-upload-support", "chunk-plan":
+	case "access", "list", "list-directory", "stat", "read", "file", "directory", "patch-support", "chunk-upload-support", "chunk-plan", "write-session", "move-file":
 		return grant.account, grant.writable, nil
 	default:
 		return Account{}, false, sql.ErrNoRows

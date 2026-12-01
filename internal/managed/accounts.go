@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/devchux/freesync/internal/database"
+	"github.com/devchux/freesync/internal/httpapi"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -102,9 +103,7 @@ func sameOrigin(r *http.Request) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(data)
+	_ = httpapi.WriteJSON(w, status, data)
 }
 
 // HandleAuth handles account and session operations.

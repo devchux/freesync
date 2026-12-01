@@ -13,7 +13,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatFileSize, mediaPreviewType, type FileView } from "@/utils/files";
+import { formatFileSize, mediaPreviewType, type FileView } from "@/features/dashboard/lib/files";
 import type { SavedConnection } from "../types";
 import { FileActions, type FileAction, type Selection } from "./file-actions";
 import { FileThumbnail, FileVisual } from "./file-visual";

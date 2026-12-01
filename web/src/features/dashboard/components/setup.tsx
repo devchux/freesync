@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
 import { STORAGE_PROVIDERS, type StorageSetupValues } from "@/utils/constants";
-import { readStorageSettings, validateStorageField } from "@/utils/storage";
+import { readStorageSettings, validateStorageField } from "@/features/dashboard/lib/storage";
 import { useSaveConnection } from "../hooks/storage";
 
 export function DirectStorageSetup({ onSaved }: { onSaved: () => void }) {

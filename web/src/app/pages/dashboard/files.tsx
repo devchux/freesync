@@ -13,7 +13,7 @@ import { driveURL, storageFilesURL } from "@/utils/urls";
 import { api } from "@/lib/axios";
 import { DIRECT_API } from "@/utils/constants";
 import type { SavedConnection } from "@/features/dashboard/types";
-import { folderSearch, type FileEntry } from "@/utils/files";
+import { folderSearch, type FileEntry } from "@/features/dashboard/lib/files";
 
 type InventoryEntry = Omit<FileEntry, "name"> & { path: string };
 function inventoryItem({ path, ...entry }: InventoryEntry, storage: string): InventoryItem {

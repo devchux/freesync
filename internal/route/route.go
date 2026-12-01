@@ -1,9 +1,10 @@
 package route
 
 import (
-	"encoding/json"
 	"log"
 	"net/http"
+
+	"github.com/devchux/freesync/internal/httpapi"
 )
 
 // New registers the read-only daemon API.
@@ -20,10 +21,7 @@ func New[S, F any](status func() S, files func() F) http.Handler {
 }
 
 func writeJSON(w http.ResponseWriter, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if err := json.NewEncoder(w).Encode(value); err != nil {
+	if err := httpapi.WriteLocalJSON(w, http.StatusOK, value); err != nil {
 		log.Printf("Write API response: %v", err)
 	}
 }

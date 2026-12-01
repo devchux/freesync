@@ -8,7 +8,7 @@ import { StatusMessage } from "@/components/ui/status";
 import { api } from "@/lib/axios";
 import { LOCAL_API, ROUTES } from "@/utils/constants";
 import { apiErrorMessage } from "@/utils/errors";
-import { mountIsActive } from "@/utils/storage";
+import { mountIsActive } from "@/features/dashboard/lib/storage";
 import { MountActivity } from "@/features/dashboard/components/mount-activity";
 import { MountRequirements } from "@/features/dashboard/components/requirements";
 import { useMountStatus } from "@/features/dashboard/hooks/storage";

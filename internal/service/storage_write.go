@@ -3,12 +3,116 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"strings"
 
 	"github.com/devchux/freesync/internal/chunks"
 	"github.com/devchux/freesync/internal/storage"
 )
+
+type conditionalWriter interface {
+	PutIfUnchanged(context.Context, string, string, string, io.ReadSeeker) error
+}
+
+// Storage manages objects through one configured provider.
+// New creates an object and returns ErrObjectExists if its key is already present.
+func (s *Storage) New(ctx context.Context, key string, body io.ReadSeeker) error {
+	return s.write(ctx, key, body, false)
+}
+
+// Update replaces an object and returns ErrObjectNotFound if its key is absent.
+func (s *Storage) Update(ctx context.Context, key string, body io.ReadSeeker) error {
+	return s.write(ctx, key, body, true)
+}
+
+// Providers with conditional writes enforce the precondition at commit. The
+// compatibility path for other providers serializes checks within this instance.
+func (s *Storage) write(ctx context.Context, key string, body io.ReadSeeker, replace bool) error {
+	if strings.TrimSpace(key) == "" {
+		return errors.New("storage key is required")
+	}
+	if body == nil {
+		return errors.New("storage object body is required")
+	}
+	lock := s.keyLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if backend, ok := s.backend.(*storage.SFTP); ok && !replace {
+		err := backend.PutNew(ctx, key, body)
+		if errors.Is(err, storage.ErrFileChanged) {
+			return fmt.Errorf("%w: %q", ErrObjectExists, key)
+		}
+		return err
+	}
+	if writer, ok := s.backend.(conditionalWriter); ok {
+		return s.writeConditional(ctx, writer, key, body, replace)
+	}
+	objects, err := s.backend.List(ctx, key)
+	if err != nil {
+		return fmt.Errorf("check storage object %q: %w", key, err)
+	}
+	exists := false
+	for _, object := range objects {
+		if object.Key == key {
+			exists = true
+			break
+		}
+	}
+	switch {
+	case exists && !replace:
+		return fmt.Errorf("%w: %q", ErrObjectExists, key)
+	case !exists && replace:
+		return fmt.Errorf("%w: %q", ErrObjectNotFound, key)
+	default:
+		if backend, ok := s.backend.(*storage.Cloudinary); ok && !replace {
+			return backend.PutNew(ctx, key, body)
+		}
+		return s.backend.Put(ctx, key, body)
+	}
+}
+
+func (s *Storage) writeConditional(ctx context.Context, writer conditionalWriter, key string, body io.ReadSeeker, replace bool) error {
+	var revision string
+	if replace {
+		file, err := s.backend.Stat(ctx, key)
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %q", ErrObjectNotFound, key)
+		}
+		if err != nil {
+			return fmt.Errorf("check storage object %q: %w", key, err)
+		}
+		if file.Revision == "" || file.Revision == "*" {
+			return fmt.Errorf("storage object %q has no usable revision", key)
+		}
+		revision = file.Revision
+	}
+	err := writer.PutIfUnchanged(ctx, key, revision, "", body)
+	if !replace && errors.Is(err, storage.ErrFileChanged) {
+		return fmt.Errorf("%w: %q", ErrObjectExists, key)
+	}
+	return err
+}
+
+// Delete removes an object. An absent object is treated as already deleted.
+func (s *Storage) Delete(ctx context.Context, key string) error {
+	if strings.TrimSpace(key) == "" {
+		return errors.New("storage key is required")
+	}
+	lock := s.keyLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.backend.Delete(ctx, key)
+}
 
 type queuedWriter interface {
 	conditionalWriter

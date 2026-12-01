@@ -1,7 +1,7 @@
 import { Info, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { fileExtension, formatFileSize, type FileEntry } from "@/utils/files";
+import { fileExtension, formatFileSize, type FileEntry } from "@/features/dashboard/lib/files";
 
 export type ItemDetails = { entry: FileEntry; path: string; storage?: string };
 

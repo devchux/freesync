@@ -1,5 +1,5 @@
-import type { MountStatus, SavedConnection } from "@/features/dashboard/types";
-import type { Provider, StorageFieldName, StorageProviderField, StorageSetupValues } from "./constants";
+import type { MountStatus } from "@/features/dashboard/types";
+import type { Provider, StorageFieldName, StorageProviderField, StorageSetupValues } from "@/utils/constants";
 
 export function validateStorageField(field: StorageProviderField, value?: string) {
   const text = value?.trim() ?? "";
@@ -74,18 +74,3 @@ export function readStorageSettings(provider: Provider, data: StorageSetupValues
 export function mountIsActive(status?: MountStatus) {
   return status?.state === "starting" || status?.state === "mounted" || status?.state === "stopping";
 }
-
-export function mountLabel(connection: SavedConnection, status?: MountStatus) {
-  if (status?.connectionId !== connection.id) return "Mount";
-  switch (status.state) {
-    case "starting":
-      return "Mounting…";
-    case "mounted":
-      return "Mounted";
-    case "stopping":
-      return "Unmounting…";
-    default:
-      return "Mount";
-  }
-}
-

@@ -1,5 +1,5 @@
 import { DIRECT_API, PREVIEW_CACHE_MS, QUERY_KEYS } from "@/utils/constants";
-import { canPreviewFile, fileExtension, type FileEntry } from "@/utils/files";
+import { canPreviewFile, fileExtension, type FileEntry } from "@/features/dashboard/lib/files";
 import {
   Archive,
   AudioLines,

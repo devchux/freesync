@@ -8,9 +8,14 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/devchux/freesync/internal/cache"
+
+	"github.com/devchux/freesync/internal/chunks"
 	"github.com/devchux/freesync/internal/service"
 	"github.com/devchux/freesync/internal/storage"
 	"github.com/winfsp/cgofuse/fuse"
@@ -164,5 +169,269 @@ func TestFilesystemStatfsReportsSpoolCapacity(t *testing.T) {
 	if stats.Frsize == 0 || stats.Blocks == 0 || stats.Blocks != total/stats.Frsize ||
 		stats.Bavail > stats.Blocks/2 || stats.Bavail != stats.Bfree {
 		t.Fatalf("unexpected spool capacity: %+v, total bytes %d", stats, total)
+	}
+}
+
+type testPatchRemote struct {
+	*testRemote
+	readBytes int
+	patch     chunks.Patch
+}
+
+func (*testPatchRemote) PatchSupported() bool { return true }
+
+func (r *testPatchRemote) ReadRange(ctx context.Context, file storage.FileInfo, offset int64, buffer []byte) (int, error) {
+	n, err := r.testRemote.ReadRange(ctx, file, offset, buffer)
+	r.readBytes += n
+	return n, err
+}
+
+func (r *testPatchRemote) CommitPatch(_ context.Context, key, revision, _ string, patch chunks.Patch) error {
+	if r.files[key].revision != revision {
+		return storage.ErrFileChanged
+	}
+	r.patch = patch
+	return nil
+}
+
+func TestFilesystemManagedPatchSurvivesRemount(t *testing.T) {
+	ctx := t.Context()
+	remote := &testPatchRemote{testRemote: &testRemote{
+		files: map[string]testObject{"report": {body: "abcdefghij", revision: "original"}},
+	}}
+	dir := t.TempDir()
+	queue, err := openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if queue != nil {
+			queue.close()
+		}
+	}()
+	mount := &filesystem{store: remote, queue: queue, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+	code, handle := mount.Open("/report", fuse.O_RDWR)
+	if code != 0 {
+		t.Fatalf("open for edit returned %d", code)
+	}
+	if remote.readBytes != 0 {
+		t.Fatalf("open fetched %d bytes", remote.readBytes)
+	}
+	if n := mount.Write("/report", []byte("X"), 1, handle); n != 1 {
+		t.Fatalf("edit returned %d", n)
+	}
+	if code := mount.Truncate("/report", 4, handle); code != 0 {
+		t.Fatalf("truncate returned %d", code)
+	}
+	if n := mount.Write("/report", []byte("Y"), 5, handle); n != 1 {
+		t.Fatalf("extension returned %d", n)
+	}
+	if code := mount.Release("/report", handle); code != 0 {
+		t.Fatalf("release returned %d", code)
+	}
+	if remote.readBytes != 0 {
+		t.Fatalf("save fetched %d bytes", remote.readBytes)
+	}
+	queue.close()
+	queue, err = openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mount.queue = queue
+	code, handle = mount.Open("/report", fuse.O_RDONLY)
+	if code != 0 {
+		t.Fatalf("open after remount returned %d", code)
+	}
+	buffer := make([]byte, 6)
+	if n := mount.Read("/report", buffer, 0, handle); n != 6 || string(buffer) != "aXcd\x00Y" {
+		t.Fatalf("queued read returned %d, %q", n, buffer)
+	}
+	mount.Release("/report", handle)
+	queue.drain(ctx)
+	if remote.commits != 0 || remote.patch.Size != 6 || remote.patch.Preserved != 4 || len(remote.patch.Edits) != 2 {
+		t.Fatalf("full commits %d, patch %+v", remote.commits, remote.patch)
+	}
+	if remote.patch.Edits[0].Offset != 1 || string(remote.patch.Edits[0].Data) != "X" ||
+		remote.patch.Edits[1].Offset != 5 || string(remote.patch.Edits[1].Data) != "Y" {
+		t.Fatalf("incorrect patch edits: %+v", remote.patch.Edits)
+	}
+}
+
+type listingMountRemote struct {
+	folderQueueRemote
+	listings int
+}
+
+func (r *listingMountRemote) ReadDir(ctx context.Context, dir string) ([]service.DriveEntry, error) {
+	r.listings++
+	return r.testRemote.ReadDir(ctx, dir)
+}
+
+func (*listingMountRemote) RemoveDirectory(context.Context, string) error {
+	return errors.New("unexpected remote directory removal")
+}
+
+func TestFilesystemCreateReusesListingsAndHandsOffDraft(t *testing.T) {
+	ctx := context.Background()
+	remote := &listingMountRemote{
+		folderQueueRemote: folderQueueRemote{testRemote: testRemote{files: make(map[string]testObject)}},
+	}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{store: remote, queue: queue, open: make(map[uint64]*openFile),
+		writers: make(map[string]*openFile), recentDirs: cache.New[string, []service.DriveEntry](time.Minute, 64)}
+	queue.invalidate = mount.invalidateWrite
+
+	for _, name := range []string{"/one", "/two"} {
+		code, handle := mount.Create(name, fuse.O_WRONLY|fuse.O_EXCL, 0)
+		if code != 0 {
+			t.Fatalf("create %s returned %d", name, code)
+		}
+		draft, err := mount.handle(handle).local.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code := mount.Release(name, handle); code != 0 {
+			t.Fatalf("release %s returned %d", name, code)
+		}
+		job, ok := queue.pending(strings.TrimPrefix(name, "/"))
+		if !ok {
+			t.Fatalf("missing job for %s", name)
+		}
+		body, err := os.Stat(filepath.Join(queue.dir, job.Body))
+		if err != nil || !os.SameFile(draft, body) {
+			t.Fatalf("queue did not take ownership of the draft for %s: %v", name, err)
+		}
+	}
+
+	if code := mount.Mkdir("/folder", 0); code != 0 {
+		t.Fatalf("mkdir returned %d", code)
+	}
+	code, handle := mount.Create("/folder/child", fuse.O_WRONLY|fuse.O_EXCL, 0)
+	if code != 0 {
+		t.Fatalf("create inside pending folder returned %d", code)
+	}
+	if code := mount.Release("/folder/child", handle); code != 0 {
+		t.Fatalf("release inside pending folder returned %d", code)
+	}
+	entries, err := mount.entries(ctx, "folder")
+	if err != nil || len(entries) != 1 || entries[0].Name != "child" {
+		t.Fatalf("pending directory entries: %v, %v", entries, err)
+	}
+	if remote.listings != 1 || len(remote.published) != 0 {
+		t.Fatalf("made %d listings and published %v during staging", remote.listings, remote.published)
+	}
+	queue.drain(ctx)
+	if _, err := mount.lookupRecent(ctx, "/missing"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("lookup after publication = %v", err)
+	}
+	if remote.listings != 2 {
+		t.Fatalf("listing was not invalidated after publishing the folder: %d calls", remote.listings)
+	}
+}
+
+type lazyEditRemote struct {
+	testRemote
+	bytesRead int
+}
+
+func (r *lazyEditRemote) ReadRange(ctx context.Context, file storage.FileInfo, offset int64, dst []byte) (int, error) {
+	n, err := r.testRemote.ReadRange(ctx, file, offset, dst)
+	r.bytesRead += n
+	return n, err
+}
+
+func TestFilesystemDirectEditReadsUnchangedBytesOnDemand(t *testing.T) {
+	remote := &lazyEditRemote{
+		testRemote: testRemote{files: map[string]testObject{"file": {body: "original", revision: "base"}}},
+	}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{store: remote, queue: queue, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+	code, handle := mount.Open("/file", fuse.O_RDWR)
+	if code != 0 || remote.bytesRead != 0 {
+		t.Fatalf("open = %d, remote bytes read = %d", code, remote.bytesRead)
+	}
+	if n := mount.Write("/file", []byte("X"), 1, handle); n != 1 {
+		t.Fatalf("write returned %d", n)
+	}
+	buffer := make([]byte, 3)
+	if n := mount.Read("/file", buffer, 0, handle); n != 3 || string(buffer) != "oXi" || remote.bytesRead != 2 {
+		t.Fatalf("read = %d, %q, remote bytes read = %d", n, buffer, remote.bytesRead)
+	}
+	if code := mount.Release("/file", handle); code != 0 {
+		t.Fatalf("release returned %d", code)
+	}
+	queue.drain(context.Background())
+	if got := remote.files["file"].body; got != "oXiginal" {
+		t.Fatalf("published body = %q", got)
+	}
+}
+
+type slowRenameRemote struct {
+	testRemote
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (r *slowRenameRemote) ReadRange(ctx context.Context, file storage.FileInfo, offset int64, dst []byte) (int, error) {
+	close(r.started)
+	select {
+	case <-r.resume:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	return r.testRemote.ReadRange(ctx, file, offset, dst)
+}
+
+func TestFilesystemRenameStagingAllowsUnrelatedWrites(t *testing.T) {
+	remote := &slowRenameRemote{
+		testRemote: testRemote{files: map[string]testObject{"source": {body: "original", revision: "base"}}},
+		started:    make(chan struct{}), resume: make(chan struct{}),
+	}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{store: remote, queue: queue, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+	rename := make(chan int, 1)
+	go func() { rename <- mount.Rename("/source", "/destination") }()
+	defer func() {
+		close(remote.resume)
+		result := <-rename
+		if result != 0 {
+			t.Errorf("rename returned %d", result)
+		}
+	}()
+	select {
+	case <-remote.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("rename did not start staging")
+	}
+	edit := make(chan int, 1)
+	go func() {
+		code, handle := mount.Create("/unrelated", fuse.O_WRONLY|fuse.O_EXCL, 0)
+		if code == 0 {
+			code = mount.Release("/unrelated", handle)
+		}
+		edit <- code
+	}()
+	select {
+	case code := <-edit:
+		if code != 0 {
+			t.Fatalf("unrelated create returned %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("unrelated create waited for rename staging")
+	}
+	if _, _, err := queue.beginEdit("destination"); !errors.Is(err, errWritePending) {
+		t.Errorf("rename destination reservation: %v", err)
 	}
 }

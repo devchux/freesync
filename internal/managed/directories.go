@@ -25,13 +25,25 @@ func (s *Server) mutateDirectory(r *http.Request, drive, key string) error {
 	}
 	switch r.Method {
 	case http.MethodPut:
+		revision := secret()
+		if id := r.URL.Query().Get("commit"); id != "" {
+			if len(id) < 26 || len(id) > 64 || strings.Trim(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
+				return fs.ErrInvalid
+			}
+			revision = "mkdir-" + id
+			for _, child := range children {
+				if child.Path == marker && child.Revision == revision {
+					return nil
+				}
+			}
+		}
 		if len(children) != 0 {
 			return fs.ErrExist
 		}
 		if err := s.checkDirectoryDestination(r, drive, key); err != nil {
 			return err
 		}
-		return q.InsertManagedFile(ctx, drive, marker, secret(), 0, time.Now().UnixNano())
+		return q.InsertManagedFile(ctx, drive, marker, revision, 0, time.Now().UnixNano())
 	case http.MethodDelete:
 		if len(children) == 0 {
 			return sql.ErrNoRows

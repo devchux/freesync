@@ -55,3 +55,48 @@ func (s *Storage) CommitDelete(ctx context.Context, key, revision string) error 
 	}
 	return err
 }
+
+// MoveFile uses a provider's atomic move capability when available.
+func (s *Storage) MoveFile(ctx context.Context, source storage.FileInfo, destination, revision string) error {
+	if backend, ok := s.backend.(interface {
+		MoveFile(context.Context, storage.FileInfo, string, string) error
+	}); ok {
+		return backend.MoveFile(ctx, source, destination, revision)
+	}
+	return storage.ErrNativeMoveUnsupported
+}
+
+type copyMover interface {
+	CanCopyMove(int64) bool
+	CopyMove(context.Context, string, string, string, string, string) error
+}
+
+func (s *Storage) CanCopyMove(size int64) bool {
+	mover, ok := s.backend.(copyMover)
+	return ok && mover.CanCopyMove(size)
+}
+
+func (s *Storage) CopyMove(ctx context.Context, source, sourceRevision, destination, revision, id string, replay bool) error {
+	mover, ok := s.backend.(copyMover)
+	if !ok {
+		return storage.ErrNativeMoveUnsupported
+	}
+	if replay && s.hasCommit(ctx, destination, id) {
+		return nil
+	}
+	return mover.CopyMove(ctx, source, sourceRevision, destination, revision, id)
+}
+
+func (s *Storage) FinishCopyMove(ctx context.Context, source, sourceRevision, destination, id string) error {
+	if !s.CanCopyMove(0) {
+		return fs.ErrPermission
+	}
+	file, err := s.Stat(ctx, destination)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && file.CommitID != id {
+		return storage.ErrFileChanged
+	}
+	if err != nil {
+		return err
+	}
+	return s.CommitDelete(ctx, source, sourceRevision)
+}

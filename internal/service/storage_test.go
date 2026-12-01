@@ -225,3 +225,24 @@ func TestReplayRecognizesItsOwnCommittedUpload(t *testing.T) {
 		t.Fatal("stale delete removed the newer file")
 	}
 }
+
+func TestCommitDirectoryReplaysItsOwnMarker(t *testing.T) {
+	ctx := context.Background()
+	backend := &replayBackend{memoryBackend: memoryBackend{"file": "existing"}}
+	store := &Storage{backend: backend}
+	if err := store.CommitDirectory(ctx, "file", "job-1", false); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("creating folder over a file: %v", err)
+	}
+	if err := store.CommitDirectory(ctx, "folder", "job-2", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CommitDirectory(ctx, "folder", "job-2", true); err != nil {
+		t.Fatalf("replaying directory creation: %v", err)
+	}
+	if err := store.CommitDirectory(ctx, "folder", "job-3", true); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("replay accepted another job's marker: %v", err)
+	}
+	if backend.puts != 1 {
+		t.Fatalf("directory creation issued %d puts", backend.puts)
+	}
+}

@@ -39,6 +39,17 @@ func (c *Cache[K, V]) Clear() {
 	clear(c.entries)
 }
 
+// Delete invalidates a key and prevents in-flight loads from restoring it.
+func (c *Cache[K, V]) Delete(key K) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generation++
+	delete(c.entries, key)
+}
+
 func (c *Cache[K, V]) Load(key K, fetch func() (V, error)) (V, error) {
 	if !c.Enabled() {
 		return fetch()

@@ -11,13 +11,16 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
 
 // S3 stores objects in an existing bucket.
 type S3 struct {
-	client *s3.Client
-	bucket string
+	client          *s3.Client
+	bucket          string
+	nativeAWS       bool
+	conditionalCopy bool
 }
 
 // NewS3 uses the AWS SDK credential chain and accepts a per-connection endpoint and region.
@@ -59,7 +62,7 @@ func NewS3(ctx context.Context, bucket, endpoint, region string, keys aws.Creden
 			options.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 		}
 	})
-	return &S3{client: client, bucket: bucket}, nil
+	return &S3{client: client, bucket: bucket, nativeAWS: endpoint == "" && client.Options().BaseEndpoint == nil}, nil
 }
 
 // Put uploads an object using a seekable body so the SDK can retry the request.
@@ -109,6 +112,93 @@ func (s *S3) put(ctx context.Context, in *s3.PutObjectInput) error {
 		return fmt.Errorf("put S3 object %q: %w", aws.ToString(in.Key), err)
 	}
 	return nil
+}
+
+// MoveFile uses the atomic rename API on AWS S3 Express directory buckets.
+func (s *S3) MoveFile(ctx context.Context, source FileInfo, destination, revision string) error {
+	if !s.nativeAWS || !strings.HasSuffix(s.bucket, "--x-s3") {
+		return ErrNativeMoveUnsupported
+	}
+	in := &s3.RenameObjectInput{
+		Bucket: &s.bucket, Key: &destination, RenameSource: aws.String((&url.URL{Path: "/" + source.Key}).EscapedPath()),
+		SourceIfMatch: &source.Revision,
+	}
+	if revision == "" {
+		in.DestinationIfNoneMatch = aws.String("*")
+	} else {
+		in.DestinationIfMatch = &revision
+	}
+	_, err := s.client.RenameObject(ctx, in)
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "PreconditionFailed", "NoSuchKey", "NotFound", "ConditionalRequestConflict":
+			return errors.Join(ErrFileChanged, err)
+		}
+	}
+	return err
+}
+
+// CanCopyMove reports support for a conditional single-request copy.
+// EnableConditionalCopy enables server-side moves for a verified S3-compatible
+// endpoint. It must enforce source copy, destination write and delete conditions.
+func (s *S3) EnableConditionalCopy() { s.conditionalCopy = true }
+
+func (s *S3) CanCopyMove(size int64) bool {
+	return (s.nativeAWS || s.conditionalCopy) && size >= 0 && size <= 50_000_000_000_000
+}
+
+// CopyMove copies the observed source to a conditional destination and marks
+// the result so the queue can recognize it after an interrupted response.
+func (s *S3) CopyMove(ctx context.Context, source, sourceRevision, destination, revision, id string) error {
+	if !s.CanCopyMove(0) {
+		return ErrNativeMoveUnsupported
+	}
+	head, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.bucket, Key: &source, IfMatch: &sourceRevision})
+	if err != nil {
+		return copyConflict(err)
+	}
+	if !s.CanCopyMove(aws.ToInt64(head.ContentLength)) {
+		return ErrNativeMoveUnsupported
+	}
+	metadata := head.Metadata
+	if metadata == nil {
+		metadata = make(map[string]string)
+	}
+	metadata[commitMetadata] = id
+	in := &s3.CopyObjectInput{
+		Bucket: &s.bucket, Key: &destination, CopySource: aws.String((&url.URL{Path: s.bucket + "/" + source}).EscapedPath()),
+		CopySourceIfMatch: &sourceRevision, Metadata: metadata, MetadataDirective: types.MetadataDirectiveReplace,
+		CacheControl: head.CacheControl, ContentDisposition: head.ContentDisposition, ContentEncoding: head.ContentEncoding,
+		ContentLanguage: head.ContentLanguage, ContentType: head.ContentType, Expires: head.Expires,
+		WebsiteRedirectLocation: head.WebsiteRedirectLocation,
+	}
+	if revision == "" {
+		in.IfNoneMatch = aws.String("*")
+	} else {
+		in.IfMatch = &revision
+	}
+	if size := aws.ToInt64(head.ContentLength); size > 5_000_000_000 {
+		err = s.copyMultipart(ctx, in, size)
+	} else {
+		_, err = s.client.CopyObject(ctx, in)
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NotImplemented" {
+		return ErrNativeMoveUnsupported
+	}
+	return copyConflict(err)
+}
+
+func copyConflict(err error) error {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "PreconditionFailed", "NoSuchKey", "NotFound", "ConditionalRequestConflict":
+			return errors.Join(ErrFileChanged, err)
+		}
+	}
+	return err
 }
 
 // Get streams an object. The caller must close the returned body.

@@ -28,7 +28,8 @@ func openWriteQueue(dir string, remote writeRemote, config database.Config) (*wr
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	q := &writeQueue{dir: dir, remote: remote, jobs: make(map[string]writeJob), held: make(map[string]bool)}
+	q := &writeQueue{dir: dir, remote: remote, jobs: make(map[string]writeJob), held: make(map[string]bool),
+		running: make(map[string]bool), blockedBy: make(map[string]string)}
 	if err := q.openSpool(config); err != nil {
 		q.close()
 		return nil, err
@@ -112,6 +113,30 @@ func decodeJob(record service.WriteRecord) (writeJob, error) {
 	}
 	if job.Body != "" && (filepath.Base(job.Body) != job.Body || !strings.HasPrefix(job.Body, "upload-")) {
 		return job, errors.New("write queue contains an invalid staged file name")
+	}
+	if job.Directory && (!fs.ValidPath(job.Key) || job.Key == "." || job.Body != "" ||
+		job.Source != "" || job.Revision != "" || job.Delta != nil || job.Size != 0) {
+		return job, errors.New("write queue contains an invalid directory operation")
+	}
+	if job.Copied && !job.CopyMove || job.CopyMove && (job.Directory || job.Body != "" || job.Delta != nil ||
+		job.Source == job.Key || !fs.ValidPath(job.Source) || job.Source == "." || (len(job.Tree) == 0 && job.SourceRevision == "") ||
+		job.SourceRevision == "*" || job.Revision == "*" || !fs.ValidPath(job.Key) || job.Key == ".") {
+		return job, errors.New("write queue contains an invalid server-side move")
+	}
+	if len(job.Tree) > 0 && (strings.HasPrefix(job.Source, job.Key+"/") || strings.HasPrefix(job.Key, job.Source+"/")) {
+		return job, errors.New("invalid directory move paths")
+	}
+	if job.TreeProgress < 0 || job.TreeProgress > 2*len(job.Tree) || len(job.Tree) > 0 && !job.CopyMove {
+		return job, errors.New("invalid directory move progress")
+	}
+	for _, item := range job.Tree {
+		suffix, ok := strings.CutPrefix(item.Source, job.Source+"/")
+		if !ok || item.Destination != job.Key+"/"+suffix || item.Revision == "" || item.Revision == "*" {
+			return job, errors.New("invalid directory move object")
+		}
+	}
+	if !validDelta(job) {
+		return job, errors.New("write queue contains an invalid staged patch")
 	}
 	return job, nil
 }

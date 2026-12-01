@@ -2,11 +2,13 @@ package drive
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"math/rand"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devchux/freesync/internal/chunks"
 	"github.com/devchux/freesync/internal/database"
 	"github.com/devchux/freesync/internal/managed"
 	"github.com/devchux/freesync/internal/route"
@@ -353,8 +356,15 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 	if err := alice.MakeDirectory(ctx, "empty"); err != nil {
 		t.Fatal(err)
 	}
-	if err := alice.MakeDirectory(ctx, "empty/nested"); err != nil {
+	const directoryCommit = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	if err := alice.CommitDirectory(ctx, "empty/nested", directoryCommit, false); err != nil {
 		t.Fatal(err)
+	}
+	if err := alice.CommitDirectory(ctx, "empty/nested", directoryCommit, true); err != nil {
+		t.Fatalf("replay directory creation: %v", err)
+	}
+	if err := alice.CommitDirectory(ctx, "empty/nested", "BCDEFGHIJKLMNOPQRSTUVWXYZA", false); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("competing directory creation: %v", err)
 	}
 	if err := alice.RemoveDirectory(ctx, "empty"); !errors.Is(err, storage.ErrDirectoryNotEmpty) {
 		t.Fatalf("remove populated directory: %v", err)
@@ -381,6 +391,23 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 	}
 	if _, err := alice.Stat(ctx, "rename-source/file.txt"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("stat old path: %v", err)
+	}
+
+	if err := alice.MoveFile(ctx, afterMove, "rename-dest/file2.txt", "stale-destination"); !errors.Is(err, storage.ErrFileChanged) {
+		t.Fatalf("move with stale destination: %v", err)
+	}
+	if err := alice.MoveFile(ctx, afterMove, "rename-dest/file2.txt", ""); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := alice.Stat(ctx, "rename-dest/file2.txt")
+	if err != nil || moved.Revision != afterMove.Revision || moved.Size != afterMove.Size {
+		t.Fatalf("metadata-only file move = %+v, %v", moved, err)
+	}
+	if _, err := alice.Stat(ctx, "rename-dest/file.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stat previous file path: %v", err)
+	}
+	if err := alice.MoveFile(ctx, afterMove, "rename-dest/file3.txt", ""); !errors.Is(err, storage.ErrFileChanged) {
+		t.Fatalf("move with stale source: %v", err)
 	}
 
 	backup := request(admin, http.MethodGet, "backup", nil)
@@ -444,6 +471,96 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 	setHistory(alice, `{"enabled":true,"maxAgeDays":30,"maxVersions":1}`)
 	if len(contents) != 2 {
 		t.Fatalf("expiring history left %d storage objects", len(contents))
+	}
+
+	const largeKey = "large"
+	original := strings.Repeat("a", int(2*chunks.BlockSize))
+	if err := alice.CommitWrite(ctx, largeKey, "", "large-create", false, strings.NewReader(original)); err != nil {
+		t.Fatal(err)
+	}
+	large, err := alice.Stat(ctx, largeKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := managed.Patch{
+		Size: large.Size, Preserved: large.Size,
+		Edits: []chunks.Edit{{Offset: chunks.BlockSize - 1, Data: []byte("bc")}},
+	}
+	if err := alice.CommitPatch(ctx, largeKey, large.Revision, "large-patch", patch); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.CommitPatch(ctx, largeKey, large.Revision, "large-patch", patch); err != nil {
+		t.Fatalf("replaying the patch: %v", err)
+	}
+	if err := alice.CommitPatch(ctx, largeKey, large.Revision, "stale-patch", patch); !errors.Is(err, storage.ErrFileChanged) {
+		t.Fatalf("stale patch: %v", err)
+	}
+	assertLarge := func(c *managed.Client) {
+		t.Helper()
+		current, err := c.Stat(ctx, largeKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result [4]byte
+		if n, err := c.ReadRange(ctx, current, chunks.BlockSize-2, result[:]); err != nil || n != len(result) || string(result[:]) != "abca" {
+			t.Fatalf("read patched range: %q (%d bytes, %v)", result, n, err)
+		}
+	}
+	assertLarge(alice)
+	largeBackup := request(admin, http.MethodGet, "backup", nil)
+	largeTarget := database.Config{Type: database.SQLite, Address: filepath.Join(t.TempDir(), "large.sqlite")}
+	largeContents := make(managedTestContents)
+	if err := managed.Restore(ctx, largeTarget, largeContents, largeBackup); err != nil {
+		t.Fatal(err)
+	}
+	_, largeRestored := login(serve(largeTarget, largeContents), aliceEmail)
+	assertLarge(largeRestored)
+
+	const replacementKey = "footage"
+	sourceBytes := make([]byte, 16<<20)
+	rand.New(rand.NewSource(43)).Read(sourceBytes)
+	if err := alice.CheckAccess(ctx); err != nil {
+		t.Fatal(err)
+	}
+	progress := func(want int64) func(int64, int64) {
+		t.Helper()
+		return func(sent, total int64) {
+			if total != want || sent > total {
+				t.Errorf("upload progress %d/%d bytes, expected total %d", sent, total, want)
+			}
+		}
+	}
+	if err := alice.CommitReplacement(ctx, replacementKey, "", "cdc-new", bytes.NewReader(sourceBytes), progress(int64(len(sourceBytes)))); err != nil {
+		t.Fatal(err)
+	}
+	footage, err := alice.Stat(ctx, replacementKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := append([]byte("inserted header"), sourceBytes...)
+	var sent, total int64
+	record := func(current, expected int64) { sent, total = current, expected }
+	if err := alice.CommitReplacement(ctx, replacementKey, footage.Revision, "cdc-edit", bytes.NewReader(changed), record); err != nil {
+		t.Fatal(err)
+	}
+	if sent != total || total <= 0 || total >= int64(len(changed))/2 {
+		t.Fatalf("replacement uploaded %d/%d bytes for a %d-byte file", sent, total, len(changed))
+	}
+	if err := alice.CommitReplacement(ctx, replacementKey, footage.Revision, "cdc-edit", bytes.NewReader(changed), func(int64, int64) {
+		t.Error("retry of a committed replacement attempted to send a payload")
+	}); err != nil {
+		t.Fatalf("retrying replacement: %v", err)
+	}
+	if err := alice.CommitReplacement(ctx, replacementKey, footage.Revision, "cdc-stale", bytes.NewReader(changed), nil); !errors.Is(err, storage.ErrFileChanged) {
+		t.Fatalf("stale replacement: %v", err)
+	}
+	footage, err = alice.Stat(ctx, replacementKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := make([]byte, len(changed))
+	if n, err := alice.ReadRange(ctx, footage, 0, reloaded); err != nil || n != len(changed) || !bytes.Equal(changed, reloaded) {
+		t.Fatalf("read replacement returned %d bytes, %v", n, err)
 	}
 
 }

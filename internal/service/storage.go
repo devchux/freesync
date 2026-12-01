@@ -35,13 +35,14 @@ type StorageConfig struct {
 }
 
 type S3StorageConfig struct {
-	Bucket          string
-	Endpoint        string `json:"endpoint,omitempty"`
-	Region          string `json:"region,omitempty"`
-	AccessKeyID     string `json:"accessKeyId,omitempty"`
-	SecretAccessKey string `json:"secretAccessKey,omitempty"`
-	SessionToken    string `json:"sessionToken,omitempty"`
-	CredentialRef   string `json:"credentialRef,omitempty"`
+	ConditionalCopyMoves bool `json:"conditionalCopyMoves,omitempty"`
+	Bucket               string
+	Endpoint             string `json:"endpoint,omitempty"`
+	Region               string `json:"region,omitempty"`
+	AccessKeyID          string `json:"accessKeyId,omitempty"`
+	SecretAccessKey      string `json:"secretAccessKey,omitempty"`
+	SessionToken         string `json:"sessionToken,omitempty"`
+	CredentialRef        string `json:"credentialRef,omitempty"`
 }
 
 type AzureBlobStorageConfig struct {
@@ -89,9 +90,14 @@ func NewStorage(ctx context.Context, cfg StorageConfig) (*Storage, error) {
 	switch cfg.Provider {
 	case StorageS3:
 		s3 := cfg.S3
-		backend, err = storage.NewS3(ctx, s3.Bucket, s3.Endpoint, s3.Region, aws.Credentials{
+		var client *storage.S3
+		client, err = storage.NewS3(ctx, s3.Bucket, s3.Endpoint, s3.Region, aws.Credentials{
 			AccessKeyID: s3.AccessKeyID, SecretAccessKey: s3.SecretAccessKey, SessionToken: s3.SessionToken,
 		})
+		if err == nil && s3.ConditionalCopyMoves {
+			client.EnableConditionalCopy()
+		}
+		backend = client
 	case StorageAzureBlob:
 		backend, err = storage.NewAzureBlob(cfg.AzureBlob.ServiceURL, cfg.AzureBlob.Container)
 	case StorageSFTP:

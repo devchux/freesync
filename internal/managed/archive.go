@@ -134,7 +134,7 @@ func restore(ctx context.Context, config database.Config, contents Contents, sou
 			expected[objectPrefix+file.Revision] = struct{}{}
 		}
 		for _, object := range objects {
-			if _, ok := expected[object.Key]; !ok {
+			if _, ok := expected[object.Key]; !ok && !strings.HasPrefix(object.Key, chunkObjectPrefix) {
 				return errors.New("restore requires an empty storage destination")
 			}
 		}
@@ -237,12 +237,20 @@ func restoreObject(ctx context.Context, dir string, contents Contents, revision 
 	}
 	defer file.Close()
 	key := objectPrefix + revision
-	err = contents.New(ctx, key, file)
+	if strings.HasPrefix(revision, chunkRevisionPrefix) {
+		manifest, buildErr := buildManifest(ctx, contents, file)
+		if buildErr != nil {
+			return buildErr
+		}
+		err = storeManifest(ctx, contents, revision, manifest)
+	} else {
+		err = contents.New(ctx, key, file)
+	}
 	if !errors.Is(err, service.ErrObjectExists) && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	// A previous restore may have uploaded this object before it was interrupted.
-	info, err := contents.Stat(ctx, key)
+	reader, err := revisionReader(ctx, contents, revision)
 	if err != nil {
 		return err
 	}
@@ -250,16 +258,30 @@ func restoreObject(ctx context.Context, dir string, contents Contents, revision 
 	if err != nil {
 		return err
 	}
-	if info.Size != local.Size() {
+	var remoteSize int64
+	if strings.HasPrefix(revision, chunkRevisionPrefix) {
+		manifest, err := loadManifest(ctx, contents, revision)
+		if err != nil {
+			return err
+		}
+		remoteSize = manifest.Size
+	} else {
+		info, err := contents.Stat(ctx, key)
+		if err != nil {
+			return err
+		}
+		remoteSize = info.Size
+	}
+	if remoteSize != local.Size() {
 		return fmt.Errorf("existing revision %s differs from backup", revision)
 	}
 	expected, actual := make([]byte, 1<<20), make([]byte, 1<<20)
-	for offset := int64(0); offset < info.Size; {
-		size := min(int64(len(expected)), info.Size-offset)
+	for offset := int64(0); offset < local.Size(); {
+		size := min(int64(len(expected)), local.Size()-offset)
 		if _, err := file.ReadAt(expected[:size], offset); err != nil {
 			return err
 		}
-		n, err := contents.ReadRange(ctx, info, offset, actual[:size])
+		n, err := reader.ReadAt(actual[:size], offset)
 		if err != nil {
 			return err
 		}

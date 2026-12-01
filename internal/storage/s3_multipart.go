@@ -109,3 +109,59 @@ func (r seekingReaderAt) ReadAt(p []byte, offset int64) (int, error) {
 	}
 	return io.ReadFull(r, p)
 }
+
+// copyMultipart transfers byte ranges within S3 and applies the destination
+// condition when publishing the completed object.
+func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int64) (result error) {
+	partSize := max(int64(256<<20), 1+(size-1)/maxMultipartParts)
+	if partSize > 5<<30 {
+		return ErrUploadTooLarge
+	}
+	upload, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Bucket: in.Bucket, Key: in.Key, Metadata: in.Metadata,
+		CacheControl: in.CacheControl, ContentDisposition: in.ContentDisposition, ContentEncoding: in.ContentEncoding,
+		ContentLanguage: in.ContentLanguage, ContentType: in.ContentType, Expires: in.Expires,
+		WebsiteRedirectLocation: in.WebsiteRedirectLocation,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if result == nil {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		_, err := s.client.AbortMultipartUpload(cleanup, &s3.AbortMultipartUploadInput{
+			Bucket: in.Bucket, Key: in.Key, UploadId: upload.UploadId,
+		})
+		var missing *types.NoSuchUpload
+		if err != nil && !errors.As(err, &missing) {
+			result = errors.Join(result, err)
+		}
+	}()
+	parts := make([]types.CompletedPart, 0, 1+(size-1)/partSize)
+	for offset := int64(0); offset < size; offset += partSize {
+		number := int32(len(parts) + 1)
+		byteRange := fmt.Sprintf("bytes=%d-%d", offset, min(offset+partSize, size)-1)
+		out, err := s.client.UploadPartCopy(ctx, &s3.UploadPartCopyInput{
+			Bucket: in.Bucket, Key: in.Key, UploadId: upload.UploadId, PartNumber: &number,
+			CopySource: in.CopySource, CopySourceIfMatch: in.CopySourceIfMatch, CopySourceRange: &byteRange,
+		})
+		if err != nil {
+			return err
+		}
+		if out.CopyPartResult == nil || out.CopyPartResult.ETag == nil {
+			return errors.New("S3 multipart copy returned a part without an ETag")
+		}
+		part := out.CopyPartResult
+		parts = append(parts, types.CompletedPart{PartNumber: &number, ETag: part.ETag,
+			ChecksumCRC32: part.ChecksumCRC32, ChecksumCRC32C: part.ChecksumCRC32C,
+			ChecksumCRC64NVME: part.ChecksumCRC64NVME, ChecksumSHA1: part.ChecksumSHA1, ChecksumSHA256: part.ChecksumSHA256})
+	}
+	_, err = s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket: in.Bucket, Key: in.Key, UploadId: upload.UploadId,
+		IfMatch: in.IfMatch, IfNoneMatch: in.IfNoneMatch, MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
+	})
+	return err
+}

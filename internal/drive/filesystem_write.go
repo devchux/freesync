@@ -4,12 +4,14 @@ package drive
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"io/fs"
 	"log"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ type openFile struct {
 	info  storage.FileInfo
 	local *os.File
 	edit  *workingEdit
+	delta *writeDelta
 }
 
 type workingEdit struct {
@@ -52,6 +55,9 @@ func (f *filesystem) beginEdit(name string, flags int, create bool) (int, uint64
 		return -fuse.EBUSY, 0
 	}
 	previous, job, err := f.queue.beginEdit(key)
+	if errors.Is(err, errEditDirectory) && create && flags&fuse.O_EXCL != 0 {
+		return -fuse.EEXIST, 0
+	}
 	if err != nil {
 		return fileStatus(err), 0
 	}
@@ -84,28 +90,37 @@ func (f *filesystem) beginEdit(name string, flags int, create bool) (int, uint64
 		return fileStatus(err), 0
 	}
 	truncate := flags&fuse.O_TRUNC != 0
-	if !missing && !truncate {
-		var err error
-		if previous != nil {
+	var delta *writeDelta
+	if previous != nil && job.Delta != nil && !truncate {
+		delta = job.Delta.clone()
+		err = delta.copyTo(file, previous, job.Size)
+	} else if !missing && !truncate {
+		switch {
+		case previous != nil:
 			_, err = io.Copy(file, previous)
-		} else {
-			err = f.download(ctx, info, file)
-		}
-		if err != nil {
-			file.Close()
-			os.Remove(file.Name())
-			return fileStatus(err), 0
+		default:
+			if info.Size > 0 && enableSparse(file) == nil {
+				delta = &writeDelta{Preserved: info.Size}
+				err = file.Truncate(info.Size)
+			} else {
+				err = f.download(ctx, info, file)
+			}
 		}
 	}
+	if err != nil {
+		file.Close()
+		os.Remove(file.Name())
+		return fileStatus(err), 0
+	}
 	opened = true
-	return 0, f.addHandle(&openFile{info: info, local: file,
+	return 0, f.addHandle(&openFile{info: info, local: file, delta: delta,
 		edit: &workingEdit{dirty: missing || truncate, snapshot: job.ID, append: flags&fuse.O_APPEND != 0}})
 }
 
 func (f *filesystem) editInfo(ctx context.Context, name, key string, create bool, flags int) (storage.FileInfo, bool, error) {
-	entry, err := f.lookupFresh(ctx, name)
+	entry, err := f.lookupRecent(ctx, name)
 	if create && errors.Is(err, fs.ErrNotExist) {
-		parent, err := f.lookupFresh(ctx, path.Dir(name))
+		parent, err := f.lookupRecent(ctx, path.Dir(name))
 		if err != nil {
 			return storage.FileInfo{}, false, err
 		}
@@ -188,6 +203,9 @@ func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) i
 		return fileStatus(err)
 	}
 	if n != 0 {
+		if file.delta != nil {
+			file.delta.mark(offset, offset+int64(n))
+		}
 		file.edit.dirty = true
 	}
 	return n
@@ -213,7 +231,15 @@ func (f *filesystem) flush(file *openFile) error {
 	if !file.edit.dirty {
 		return nil
 	}
-	id, err := f.queue.save(file.info.Key, file.info.Revision, file.edit.snapshot, file.local)
+	var id string
+	var err error
+	if file.delta == nil {
+		id, err = f.queue.save(file.info.Key, file.info.Revision, file.edit.snapshot, file.local)
+	} else {
+		id, err = f.queue.saveSnapshot(file.info.Key, file.edit.snapshot, func() (writeJob, error) {
+			return f.snapshotDelta(file)
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -227,22 +253,37 @@ func (f *filesystem) release(handle uint64) int {
 	if file == nil {
 		return 0
 	}
-	err := f.flush(file)
+	var err error
+	var handedOff, closed bool
+	var retained string
+	if file.edit != nil && file.edit.dirty && file.edit.writeErr == nil &&
+		(file.delta == nil || f.canPublishPatch(file.delta)) {
+		retained = file.local.Name()
+		_, err = f.queue.saveSnapshot(file.info.Key, file.edit.snapshot, func() (writeJob, error) {
+			return f.queue.takeDraft(file, &retained, &closed)
+		})
+		handedOff = err == nil && retained != file.local.Name()
+	} else {
+		err = f.flush(file)
+	}
 	f.mu.Lock()
 	delete(f.open, handle)
 	if file.edit != nil {
 		delete(f.writers, file.info.Key)
 	}
 	f.mu.Unlock()
-	if file.local != nil {
+	if file.local != nil && !closed {
 		err = errors.Join(err, file.local.Close())
 	}
 	if file.edit != nil {
 		f.queue.endEdit(file.info.Key)
-		if err == nil {
+		if err == nil && !handedOff {
 			err = os.Remove(file.local.Name())
-		} else {
-			log.Printf("FreeSync could not queue %q. Local edit retained at %s", file.info.Key, file.local.Name())
+		} else if err != nil {
+			if retained == "" {
+				retained = file.local.Name()
+			}
+			log.Printf("FreeSync could not queue %q. Local edit retained at %s", file.info.Key, retained)
 		}
 	}
 	return fileStatus(err)
@@ -281,6 +322,9 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 	}
 	err := file.local.Truncate(size)
 	if err == nil {
+		if file.delta != nil {
+			file.delta.truncate(size)
+		}
 		file.edit.dirty = true
 	} else {
 		file.edit.writeErr = err
@@ -292,4 +336,76 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 		}
 	}
 	return fileStatus(err)
+}
+
+func (f *filesystem) canPublishPatch(delta *writeDelta) bool {
+	remote, ok := f.queue.remote.(patchWriter)
+	return ok && remote.PatchSupported() && delta.fitsPatch()
+}
+
+func (f *filesystem) snapshotDelta(file *openFile) (writeJob, error) {
+	info, err := file.local.Stat()
+	if err != nil {
+		return writeJob{}, err
+	}
+	if f.canPublishPatch(file.delta) {
+		return f.queue.stage(file.info.Key, file.info.Revision, info, file.delta.clone(), func(body *os.File) error {
+			return file.delta.copyTo(body, file.local, info.Size())
+		})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	reader := file.deltaReader(ctx, f.store, info.Size())
+	return f.queue.stage(file.info.Key, file.info.Revision, info, nil, func(body *os.File) error {
+		if info.Size() == 0 {
+			return nil
+		}
+		buffer := make([]byte, min(info.Size(), 4<<20))
+		_, err := io.CopyBuffer(body, io.NewSectionReader(reader, 0, info.Size()), buffer)
+		return err
+	})
+}
+
+func (file *openFile) deltaReader(ctx context.Context, store rangeReader, size int64) deltaReader {
+	return deltaReader{ctx: ctx, store: store, base: file.info, size: size, local: file.local, delta: file.delta}
+}
+
+// takeDraft transfers a closed, durable draft to the journal without copying
+// its contents. Any failure leaves the draft at the reported path.
+func (q *writeQueue) takeDraft(file *openFile, retained *string, closed *bool) (writeJob, error) {
+	info, err := file.local.Stat()
+	if err != nil {
+		return writeJob{}, err
+	}
+	if err := file.local.Sync(); err != nil {
+		return writeJob{}, err
+	}
+	*closed = true
+	if err := file.local.Close(); err != nil {
+		return writeJob{}, err
+	}
+	id := rand.Text()
+	body := "upload-" + id
+	name := filepath.Join(q.dir, body)
+	if err := os.Rename(file.local.Name(), name); err != nil {
+		// A reader may still have the draft open on platforms that prevent
+		// renaming open files. Fall back to an independent snapshot.
+		draft, openErr := os.Open(file.local.Name())
+		if openErr != nil {
+			return writeJob{}, errors.Join(err, openErr)
+		}
+		defer draft.Close()
+		if file.delta == nil {
+			return q.snapshot(file.info.Key, file.info.Revision, draft)
+		}
+		return q.stage(file.info.Key, file.info.Revision, info, file.delta, func(body *os.File) error {
+			return file.delta.copyTo(body, draft, info.Size())
+		})
+	}
+	*retained = name
+	if err := q.syncDirectory(); err != nil {
+		return writeJob{}, err
+	}
+	return writeJob{ID: id, Key: file.info.Key, Revision: file.info.Revision, Body: body,
+		Size: info.Size(), Modified: info.ModTime(), Delta: file.delta}, nil
 }

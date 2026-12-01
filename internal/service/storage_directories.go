@@ -11,12 +11,32 @@ import (
 
 // MakeDirectory creates the conventional zero-byte slash marker.
 func (s *Storage) MakeDirectory(ctx context.Context, key string) error {
+	return s.makeDirectory(ctx, key, "", false)
+}
+
+// CommitDirectory creates a marker under a stable journal ID so a retry can
+// distinguish its own marker from one created by another client.
+func (s *Storage) CommitDirectory(ctx context.Context, key, id string, replay bool) error {
+	return s.makeDirectory(ctx, key, id, replay)
+}
+
+func (s *Storage) makeDirectory(ctx context.Context, key, id string, replay bool) error {
 	if backend, ok := s.backend.(interface {
 		MakeDirectory(context.Context, string) error
 	}); ok {
 		return backend.MakeDirectory(ctx, key)
 	}
 	marker := key + "/"
+	if replay && s.hasCommit(ctx, marker, id) {
+		return nil
+	}
+	if id != "" {
+		if _, err := s.Stat(ctx, key); err == nil {
+			return fs.ErrExist
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
 	objects, err := s.List(ctx, marker)
 	if err != nil {
 		return err
@@ -28,8 +48,11 @@ func (s *Storage) MakeDirectory(ctx context.Context, key string) error {
 	if !ok {
 		return fs.ErrPermission
 	}
-	err = writer.PutIfUnchanged(ctx, marker, "", "", strings.NewReader(""))
+	err = writer.PutIfUnchanged(ctx, marker, "", id, strings.NewReader(""))
 	if errors.Is(err, storage.ErrFileChanged) {
+		if id != "" && s.hasCommit(ctx, marker, id) {
+			return nil
+		}
 		return fs.ErrExist
 	}
 	return err
@@ -69,4 +92,70 @@ func (s *Storage) RemoveBrowserDirectory(ctx context.Context, key string) error 
 		return nil
 	}
 	return err
+}
+
+// PlanDirectoryMove captures an object-store prefix before the first mutation.
+func (s *Storage) PlanDirectoryMove(ctx context.Context, source, destination string) ([]storage.MoveObject, error) {
+	if !s.CanCopyMove(0) {
+		return nil, storage.ErrNativeMoveUnsupported
+	}
+	if _, err := s.Stat(ctx, destination); err == nil {
+		return nil, fs.ErrExist
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	dest, err := s.List(ctx, destination+"/")
+	if err != nil {
+		return nil, err
+	}
+	if len(dest) > 0 {
+		return nil, fs.ErrExist
+	}
+	prefix := source + "/"
+	objects, err := s.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if len(objects) == 0 {
+		return nil, fs.ErrNotExist
+	}
+	plan := make([]storage.MoveObject, 0, len(objects))
+	for _, object := range objects {
+		suffix, ok := strings.CutPrefix(object.Key, prefix)
+		if !ok {
+			return nil, fs.ErrInvalid
+		}
+		info, err := s.Stat(ctx, object.Key)
+		if err != nil {
+			return nil, err
+		}
+		if info.Revision == "" || info.Revision == "*" {
+			return nil, storage.ErrFileChanged
+		}
+		if !s.CanCopyMove(info.Size) {
+			return nil, storage.ErrNativeMoveUnsupported
+		}
+		plan = append(plan, storage.MoveObject{Source: object.Key, Destination: destination + "/" + suffix, Revision: info.Revision})
+	}
+	return plan, nil
+}
+
+func (s *Storage) CheckDirectoryMoveSource(ctx context.Context, source string) error {
+	objects, err := s.List(ctx, source+"/")
+	if err != nil {
+		return err
+	}
+	if len(objects) != 0 {
+		return storage.ErrFileChanged
+	}
+	return nil
+}
+
+func (s *Storage) RenameDirectory(ctx context.Context, source, destination string) error {
+	if backend, ok := s.backend.(interface {
+		RenameDirectory(context.Context, string, string) error
+	}); ok {
+		return backend.RenameDirectory(ctx, source, destination)
+	}
+	return storage.ErrNativeMoveUnsupported
 }

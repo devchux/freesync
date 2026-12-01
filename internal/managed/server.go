@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/devchux/freesync/internal/chunks"
 	"github.com/devchux/freesync/internal/database"
 	"github.com/devchux/freesync/internal/storage"
 )
@@ -224,6 +225,8 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 			return err
 		}
 		return json.NewEncoder(w).Encode(writable)
+	case r.Method == http.MethodGet && (action == "patch-support" || action == "chunk-upload-support"):
+		return json.NewEncoder(w).Encode(writable)
 	case r.Method == http.MethodGet && action == "export":
 		return s.archive(w, ctx, drive, false)
 	case r.Method == http.MethodGet && action == "list":
@@ -238,6 +241,8 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 		return nil
 	}
 	switch {
+	case r.Method == http.MethodPost && action == "move-file":
+		return s.moveFile(r, drive, key)
 	case r.Method != http.MethodGet && action == "directory":
 		return s.mutateDirectory(r, drive, key)
 	case r.Method == http.MethodGet && action == "stat":
@@ -270,6 +275,12 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 		return s.commit(r, drive, member, key, func(dst io.Writer) (int64, error) {
 			return io.Copy(dst, r.Body)
 		})
+	case r.Method == http.MethodPost && action == "chunk-plan":
+		return s.planChunks(w, r, drive, member, key)
+	case r.Method == http.MethodPost && action == "file":
+		return s.commitChunks(r, drive, member, key)
+	case r.Method == http.MethodPatch && action == "file":
+		return s.patch(r, drive, member, key)
 	case r.Method == http.MethodGet && action == "versions":
 		return s.listVersions(w, r, drive, key)
 	case r.Method == http.MethodPost && action == "restore":
@@ -281,51 +292,60 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 }
 
 func (s *Server) read(ctx context.Context, revision string, offset int64, buffer []byte) error {
-	file, err := s.Contents.Stat(ctx, objectPrefix+revision)
+	reader, err := revisionReader(ctx, s.Contents, revision)
 	if err != nil {
 		return err
 	}
-	n, err := s.Contents.ReadRange(ctx, file, offset, buffer)
-	if err == nil && n != len(buffer) {
-		return io.ErrUnexpectedEOF
-	}
+	_, err = reader.ReadAt(buffer, offset)
 	return err
 }
 
 func (s *Server) commit(r *http.Request, drive, member, key string, writeBody func(io.Writer) (int64, error)) error {
 	ctx := r.Context()
+	return s.publish(r, drive, member, key, func(_ database.ManagedFile, reserve func(bool) (string, error)) (string, int64, error) {
+		body, err := os.CreateTemp("", "freesync-save-*")
+		if err != nil {
+			return "", 0, err
+		}
+		defer os.Remove(body.Name())
+		defer body.Close()
+		size, err := writeBody(body)
+		if err != nil {
+			return "", 0, err
+		}
+		if _, err := body.Seek(0, io.SeekStart); err != nil {
+			return "", 0, err
+		}
+		chunked := size > chunks.BlockSize
+		next, err := reserve(chunked)
+		if err != nil {
+			return "", 0, err
+		}
+		if chunked {
+			manifest, err := buildManifest(ctx, s.Contents, body)
+			if err != nil {
+				return "", 0, err
+			}
+			err = storeManifest(ctx, s.Contents, next, manifest)
+			return next, size, err
+		}
+		return next, size, s.Contents.New(ctx, objectPrefix+next, body)
+	})
+}
+
+func (s *Server) publish(r *http.Request, drive, member, key string, write func(database.ManagedFile, func(bool) (string, error)) (string, int64, error)) error {
+	ctx := r.Context()
 	base, id := r.URL.Query().Get("revision"), r.URL.Query().Get("commit")
-	if len(id) > 128 {
-		return fs.ErrInvalid
-	}
 	deleting := r.Method == http.MethodDelete
 	if deleting && base == "" {
 		return storage.ErrFileChanged
 	}
-	queries := s.queries()
-	if id != "" {
-		receipt, err := queries.ManagedCommitByID(ctx, drive, member, id)
-		if err == nil {
-			if receipt.Path != key || receipt.Base != base {
-				return storage.ErrFileChanged
-			}
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-	}
-	current, err := queries.ManagedFileByPath(ctx, drive, key)
-	revision := current.Revision
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	current, committed, err := s.writeBase(ctx, drive, member, key, base, id, deleting)
+	if err != nil || committed {
 		return err
 	}
-	if deleting && revision == "" {
-		return nil
-	}
-	if revision != base {
-		return storage.ErrFileChanged
-	}
+	revision := current.Revision
+	queries := s.queries()
 	var next string
 	var size int64
 	defer s.reclaim(ctx)
@@ -337,24 +357,14 @@ func (s *Server) commit(r *http.Request, drive, member, key string, writeBody fu
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		body, err := os.CreateTemp("", "freesync-save-*")
+		next, size, err = write(current, func(chunked bool) (string, error) {
+			revision := secret()
+			if chunked {
+				revision = chunkRevisionPrefix + revision
+			}
+			return revision, queries.InsertManagedReclaim(ctx, revision)
+		})
 		if err != nil {
-			return err
-		}
-		defer os.Remove(body.Name())
-		defer body.Close()
-		size, err = writeBody(body)
-		if err != nil {
-			return err
-		}
-		if _, err := body.Seek(0, io.SeekStart); err != nil {
-			return err
-		}
-		next = secret()
-		if err := queries.InsertManagedReclaim(ctx, next); err != nil {
-			return err
-		}
-		if err := s.Contents.New(ctx, objectPrefix+next, body); err != nil {
 			return err
 		}
 	}
@@ -422,4 +432,33 @@ func permission(writable bool) int64 {
 
 func (s *Server) queries() database.ManagedQueries {
 	return database.NewManagedQueries(s.DB, s.DatabaseType)
+}
+
+func (s *Server) writeBase(ctx context.Context, drive, member, key, base, id string, deleting bool) (database.ManagedFile, bool, error) {
+	q := s.queries()
+	if len(id) > 128 {
+		return database.ManagedFile{}, false, fs.ErrInvalid
+	}
+	if id != "" {
+		receipt, err := q.ManagedCommitByID(ctx, drive, member, id)
+		switch {
+		case err == nil && (receipt.Path != key || receipt.Base != base):
+			return database.ManagedFile{}, false, storage.ErrFileChanged
+		case err == nil:
+			return database.ManagedFile{}, true, nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return database.ManagedFile{}, false, err
+		}
+	}
+	current, err := q.ManagedFileByPath(ctx, drive, key)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return database.ManagedFile{}, false, err
+	}
+	if deleting && current.Revision == "" {
+		return current, true, nil
+	}
+	if current.Revision != base {
+		return current, false, storage.ErrFileChanged
+	}
+	return current, false, nil
 }

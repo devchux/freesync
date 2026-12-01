@@ -1,4 +1,4 @@
-import { MAX_PREVIEW_BYTES } from "./constants";
+import { MAX_PREVIEW_BYTES } from "@/utils/constants";
 
 export type FileEntry = { name: string; directory: boolean; size: number; created?: string; modified?: string };
 export type FileView = "grid" | "list";

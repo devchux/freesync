@@ -13,7 +13,7 @@ import (
 
 	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/drive"
-	localhttp "github.com/devchux/freesync/internal/http"
+	"github.com/devchux/freesync/internal/httpapi"
 	"github.com/devchux/freesync/internal/route"
 )
 
@@ -27,7 +27,7 @@ func Run(port int) error {
 	storage, host := localServices(ctx, filepath.Dir(path))
 	defer func() { stop(); host.wait() }()
 	api := localRoutes(storage, host)
-	server, err := localhttp.Listen(port, route.Dashboard(route.DirectStorage, api))
+	server, err := httpapi.Listen(port, route.Dashboard(route.DirectStorage, api))
 	if err != nil {
 		return err
 	}

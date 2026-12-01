@@ -237,11 +237,7 @@ func (a *AzureBlob) PutPatch(ctx context.Context, key, revision, id string, patc
 	}
 	_, err = target.CommitBlockList(ctx, blocks, &blockblob.CommitBlockListOptions{
 		Metadata: metadata, AccessConditions: access,
-		HTTPHeaders: &blob.HTTPHeaders{
-			BlobCacheControl: head.CacheControl, BlobContentDisposition: head.ContentDisposition,
-			BlobContentEncoding: head.ContentEncoding, BlobContentLanguage: head.ContentLanguage,
-			BlobContentType: head.ContentType,
-		},
+		HTTPHeaders: azureBlobHeaders(head),
 	})
 	return azureCopyConflict(err)
 }

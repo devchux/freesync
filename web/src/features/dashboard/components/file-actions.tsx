@@ -17,7 +17,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/compone
 import { api } from "@/lib/axios";
 import { DIRECT_API } from "@/utils/constants";
 import { apiErrorMessage } from "@/utils/errors";
-import { formatFileSize, mediaPreviewType, type FileEntry } from "@/utils/files";
+import { formatFileSize, mediaPreviewType, type FileEntry } from "@/features/dashboard/lib/files";
 
 export type Selection = { entry: FileEntry; path: string };
 export type FileAction = Selection & { kind: "preview" | "download" | "delete" | "select" | "info" };

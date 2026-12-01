@@ -19,6 +19,7 @@ import (
 	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/drive"
+	"github.com/devchux/freesync/internal/httpapi"
 	"github.com/devchux/freesync/internal/service"
 )
 
@@ -45,11 +46,7 @@ type dashboardStorage struct {
 }
 
 func dashboardJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_ = httpapi.WriteLocalJSON(w, status, value)
 }
 
 func (d *dashboardStorage) mountStatus(w http.ResponseWriter, _ *http.Request) {

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/devchux/freesync/internal/database"
-	"github.com/devchux/freesync/internal/http"
+	"github.com/devchux/freesync/internal/httpapi"
 	"github.com/devchux/freesync/internal/route"
 	"github.com/devchux/freesync/internal/service"
 )
@@ -141,7 +141,7 @@ func Run(ctx context.Context, folder string, port int, interval time.Duration, d
 		}
 	}
 
-	server, err := http.Listen(port, route.New(c.snapshotStatus, c.snapshotFiles))
+	server, err := httpapi.Listen(port, route.New(c.snapshotStatus, c.snapshotFiles))
 	if err != nil {
 		return err
 	}

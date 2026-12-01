@@ -9,7 +9,7 @@ import { StatusMessage } from "@/components/ui/status";
 import { api } from "@/lib/axios";
 import { DIRECT_API, QUERY_KEYS } from "@/utils/constants";
 import { apiErrorMessage } from "@/utils/errors";
-import { folderSearch, sortFileEntries, type FileEntry } from "@/utils/files";
+import { folderSearch, sortFileEntries, type FileEntry } from "@/features/dashboard/lib/files";
 import type { SavedConnection } from "../types";
 import { FileInfoDialog } from "./file-info";
 import { deleteConnectionItem, DeleteItemsDialog, FileActionDialog, type Selection } from "./file-actions";

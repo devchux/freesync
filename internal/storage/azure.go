@@ -158,13 +158,17 @@ func (a *AzureBlob) CopyMove(ctx context.Context, source, sourceRevision, destin
 	}
 	_, err = target.CommitBlockList(ctx, blocks, &blockblob.CommitBlockListOptions{
 		Metadata: metadata, AccessConditions: access,
-		HTTPHeaders: &blob.HTTPHeaders{
-			BlobCacheControl: head.CacheControl, BlobContentDisposition: head.ContentDisposition,
-			BlobContentEncoding: head.ContentEncoding, BlobContentLanguage: head.ContentLanguage,
-			BlobContentType: head.ContentType, BlobContentMD5: head.ContentMD5,
-		},
+		HTTPHeaders: azureBlobHeaders(head),
 	})
 	return azureCopyConflict(err)
+}
+
+func azureBlobHeaders(head blob.GetPropertiesResponse) *blob.HTTPHeaders {
+	return &blob.HTTPHeaders{
+		BlobCacheControl: head.CacheControl, BlobContentDisposition: head.ContentDisposition,
+		BlobContentEncoding: head.ContentEncoding, BlobContentLanguage: head.ContentLanguage,
+		BlobContentType: head.ContentType, BlobContentMD5: head.ContentMD5,
+	}
 }
 
 func azureCopyConflict(err error) error {

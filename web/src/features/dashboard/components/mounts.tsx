@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/table";
 import { Separator } from "@/components/ui/separator";
 import { QUERY_KEYS, STORAGE_PROVIDERS } from "@/utils/constants";
-import { mountIsActive } from "@/utils/storage";
+import { mountIsActive } from "@/features/dashboard/lib/storage";
 import { storageFilesURL } from "@/utils/urls";
 import type { SavedConnection } from "../types";
 import { useMountStatus, useStopMount } from "../hooks/storage";

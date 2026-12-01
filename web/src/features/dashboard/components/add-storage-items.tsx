@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { api } from "@/lib/axios";
 import { DIRECT_API } from "@/utils/constants";
 import { apiErrorMessage } from "@/utils/errors";
-import type { FileEntry } from "@/utils/files";
+import type { FileEntry } from "@/features/dashboard/lib/files";
 import type { SavedConnection } from "../types";
 
 export const storageActions = [

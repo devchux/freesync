@@ -50,7 +50,6 @@ export function WelcomePage({ hasConnections }: { hasConnections: boolean }) {
             Set up sharing
             <ArrowRight aria-hidden="true" className="ms-auto" />
           </Link>
-          <Link to={ROUTES.storage} className="mt-2 text-sm underline underline-offset-4">Continue to FreeSync</Link>
         </div>
       </div>
     </main>

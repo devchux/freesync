@@ -129,14 +129,7 @@ func (s *S3) MoveFile(ctx context.Context, source FileInfo, destination, revisio
 		in.DestinationIfMatch = &revision
 	}
 	_, err := s.client.RenameObject(ctx, in)
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode() {
-		case "PreconditionFailed", "NoSuchKey", "NotFound", "ConditionalRequestConflict":
-			return errors.Join(ErrFileChanged, err)
-		}
-	}
-	return err
+	return copyConflict(err)
 }
 
 // CanCopyMove reports support for a conditional single-request copy.

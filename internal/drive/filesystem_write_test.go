@@ -435,3 +435,42 @@ func TestFilesystemRenameStagingAllowsUnrelatedWrites(t *testing.T) {
 		t.Errorf("rename destination reservation: %v", err)
 	}
 }
+
+type symlinkTestRemote struct{ *testRemote }
+
+func (r symlinkTestRemote) SymlinkMetadataInStat() bool { return true }
+
+func (r symlinkTestRemote) Stat(ctx context.Context, key string) (storage.FileInfo, error) {
+	file, err := r.testRemote.Stat(ctx, key)
+	file.Symlink = strings.HasPrefix(r.files[key].commitID, storage.SymlinkPrefix)
+	return file, err
+}
+
+func TestFilesystemSymlink(t *testing.T) {
+	remote := symlinkTestRemote{&testRemote{files: make(map[string]testObject)}}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{store: remote, queue: queue}
+	const name, target = "/debug", "../../debug@4.4.3/node_modules/debug"
+	if code := mount.Symlink(target, name); code != 0 {
+		t.Fatalf("symlink returned %d", code)
+	}
+	if code := mount.Symlink("other", name); code != -fuse.EEXIST {
+		t.Fatalf("duplicate symlink returned %d", code)
+	}
+	for _, state := range []string{"queued", "uploaded"} {
+		var stat fuse.Stat_t
+		if code := mount.Getattr(name, &stat, 0); code != 0 || stat.Mode&fuse.S_IFMT != fuse.S_IFLNK {
+			t.Fatalf("%s getattr returned %d, mode %#o", state, code, stat.Mode)
+		}
+		if code, got := mount.Readlink(name); code != 0 || got != target {
+			t.Fatalf("%s readlink returned %d, %q", state, code, got)
+		}
+		if state == "queued" {
+			queue.drain(t.Context())
+		}
+	}
+}

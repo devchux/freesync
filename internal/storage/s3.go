@@ -75,6 +75,9 @@ func (s *S3) PutIfUnchanged(ctx context.Context, key, revision, commitID string,
 	in := &s3.PutObjectInput{Key: &key, Body: body}
 	if commitID != "" {
 		in.Metadata = map[string]string{commitMetadata: commitID}
+		if strings.HasPrefix(commitID, SymlinkPrefix) {
+			in.Metadata[symlinkMetadata] = "1"
+		}
 	}
 	if revision == "" {
 		in.IfNoneMatch = aws.String("*")

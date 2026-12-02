@@ -223,6 +223,40 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 	if err := reader.CommitWrite(ctx, "report.txt", "", "reader", false, strings.NewReader("denied")); !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("reader save: %v", err)
 	}
+	t.Run("Symlink", func(t *testing.T) {
+		const key, target = "dependency", "../packages/debug"
+		if err := reader.CreateSymlink(ctx, key, "reader-link", target); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("reader create symlink: %v", err)
+		}
+		if err := alice.CreateSymlink(ctx, key, "create-link", target); err != nil {
+			t.Fatal(err)
+		}
+		if err := alice.CreateSymlink(ctx, key, "duplicate-link", "another"); !errors.Is(err, fs.ErrExist) {
+			t.Fatalf("duplicate create: %v", err)
+		}
+		file, err := bob.Stat(ctx, key)
+		if err != nil || !file.Symlink || file.Size != int64(len(target)) {
+			t.Fatalf("stat symlink: %+v, %v", file, err)
+		}
+		body := make([]byte, file.Size)
+		if _, err := bob.ReadRange(ctx, file, 0, body); err != nil || string(body) != target {
+			t.Fatalf("read symlink: %q, %v", body, err)
+		}
+		entries, err := bob.ReadDir(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, entry := range entries {
+			found = found || entry.Name == key && entry.File.Symlink
+		}
+		if !found {
+			t.Fatalf("symlink missing from listing: %+v", entries)
+		}
+		if err := alice.CommitDelete(ctx, key, file.Revision); err != nil {
+			t.Fatal(err)
+		}
+	})
 	const nested = "résumé/notes.txt"
 	if err := alice.CommitWrite(ctx, nested, "", "nested", false, strings.NewReader("nested")); err != nil {
 		t.Fatal(err)
@@ -385,6 +419,9 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 	}
 	beforeMove, err := alice.Stat(ctx, "rename-source/file.txt")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.MakeDirectory(ctx, "rename-dest"); err != nil {
 		t.Fatal(err)
 	}
 	if err := alice.RenameDirectory(ctx, "rename-source", "rename-dest"); err != nil {

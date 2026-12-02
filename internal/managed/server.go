@@ -226,7 +226,7 @@ func (s *Server) stat(ctx context.Context, drive, key string) (storage.FileInfo,
 }
 
 func managedObject(file database.ManagedFile) storage.Object {
-	object := storage.Object{Key: file.Path, Size: file.Size, LastModified: time.Unix(0, file.Modified).UTC()}
+	object := storage.Object{Symlink: strings.HasPrefix(file.Revision, storage.SymlinkPrefix), Key: file.Path, Size: file.Size, LastModified: time.Unix(0, file.Modified).UTC()}
 	if file.Created != 0 {
 		created := time.Unix(0, file.Created).UTC()
 		object.Created = &created
@@ -279,7 +279,7 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 		return nil
 	}
 	switch {
-	case r.Method == http.MethodPut && action == "small-file":
+	case r.Method == http.MethodPut && (action == "small-file" || action == "symlink"):
 		return s.commitSmallFile(w, r, drive, member, key)
 	case action == "write-session":
 		if !writable {
@@ -458,6 +458,8 @@ func (s *Server) publishWithReceipt(r *http.Request, drive, member, key string, 
 			revision := secret()
 			if chunked {
 				revision = chunkRevisionPrefix + revision
+			} else if r.PathValue("action") == "symlink" {
+				revision = storage.SymlinkPrefix + revision
 			}
 			s.reclaimMu.Lock()
 			defer s.reclaimMu.Unlock()

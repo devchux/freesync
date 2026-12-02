@@ -23,6 +23,7 @@ type WriteConfig struct {
 }
 
 const journalTimeout = 10 * time.Second
+const moveScratchPrefix = "tree-move-scratch-"
 
 func openWriteQueue(dir string, remote writeRemote, config database.Config) (*writeQueue, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -45,6 +46,18 @@ func (q *writeQueue) openSpool(config database.Config) error {
 	}
 	if err := lockSpool(q.lock); err != nil {
 		return fmt.Errorf("lock local write spool: %w", err)
+	}
+	// Scratch copies can be rebuilt from the observed source revision after a crash.
+	entries, err := os.ReadDir(q.dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), moveScratchPrefix) {
+			if err := os.Remove(filepath.Join(q.dir, entry.Name())); err != nil {
+				return fmt.Errorf("remove interrupted move scratch file: %w", err)
+			}
+		}
 	}
 	id, err := q.spoolID()
 	if err != nil {
@@ -131,7 +144,8 @@ func decodeJob(record service.WriteRecord) (writeJob, error) {
 	}
 	for _, item := range job.Tree {
 		suffix, ok := strings.CutPrefix(item.Source, job.Source+"/")
-		if !ok || item.Destination != job.Key+"/"+suffix || item.Revision == "" || item.Revision == "*" {
+		if !ok || item.Destination != job.Key+"/"+suffix || item.Revision == "" || item.Revision == "*" ||
+			item.DestinationRevision == "*" || (item.DestinationRevision != "" && suffix != "") {
 			return job, errors.New("invalid directory move object")
 		}
 	}

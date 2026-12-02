@@ -6,6 +6,7 @@ import (
 )
 
 type Object struct {
+	Symlink      bool `json:",omitempty"`
 	Key          string
 	Size         int64
 	LastModified time.Time

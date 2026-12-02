@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"strings"
 	"testing"
 
@@ -244,5 +245,78 @@ func TestCommitDirectoryReplaysItsOwnMarker(t *testing.T) {
 	}
 	if backend.puts != 1 {
 		t.Fatalf("directory creation issued %d puts", backend.puts)
+	}
+}
+
+type stagedMoveBackend struct {
+	memoryBackend
+	revisions map[string]string
+}
+
+func (b stagedMoveBackend) Stat(ctx context.Context, key string) (storage.FileInfo, error) {
+	file, err := b.memoryBackend.Stat(ctx, key)
+	file.Revision = b.revisions[key]
+	file.CommitID = file.Revision
+	file.Symlink = strings.HasPrefix(file.Revision, storage.SymlinkPrefix)
+	return file, err
+}
+
+func (b stagedMoveBackend) PutIfUnchanged(ctx context.Context, key, revision, id string, body io.ReadSeeker) error {
+	if b.revisions[key] != revision {
+		return storage.ErrFileChanged
+	}
+	if err := b.Put(ctx, key, body); err != nil {
+		return err
+	}
+	b.revisions[key] = id
+	return nil
+}
+
+func (b stagedMoveBackend) DeleteIfUnchanged(ctx context.Context, key, revision string) error {
+	if b.revisions[key] != revision {
+		return storage.ErrFileChanged
+	}
+	delete(b.revisions, key)
+	return b.Delete(ctx, key)
+}
+
+func TestStageCopyMovePreservesLinksAndReplacesEmptyMarker(t *testing.T) {
+	ctx := t.Context()
+	backend := stagedMoveBackend{
+		memoryBackend: memoryBackend{"old/": "", "old/link": "../target", "new/": ""},
+		revisions:     map[string]string{"old/": "old-marker", "old/link": storage.SymlinkPrefix + "original", "new/": "new-marker"},
+	}
+	store := &Storage{backend: backend}
+	plan, err := store.PlanDirectoryMove(ctx, "old", "new")
+	if err != nil || len(plan) != 2 {
+		t.Fatalf("plan without provider copy: %+v, %v", plan, err)
+	}
+	for _, item := range plan {
+		id := "move-" + item.Revision
+		body, err := os.CreateTemp(t.TempDir(), "move-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.StageCopyMove(ctx, item, id, false, body); err != nil {
+			body.Close()
+			t.Fatal(err)
+		}
+		if err := body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// An already published destination is recognized without using scratch space.
+		if err := store.StageCopyMove(ctx, item, id, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.FinishCopyMove(ctx, item.Source, item.Revision, item.Destination, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link, err := store.Stat(ctx, "new/link")
+	if err != nil || !link.Symlink || backend.memoryBackend["new/link"] != "../target" || len(backend.memoryBackend) != 2 {
+		t.Fatalf("staged move lost data or link metadata: %+v, %v", link, err)
+	}
+	if _, err := store.PlanDirectoryMove(ctx, "other", "new"); !errors.Is(err, storage.ErrDirectoryNotEmpty) {
+		t.Fatalf("rename over populated directory: %v", err)
 	}
 }

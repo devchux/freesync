@@ -69,6 +69,10 @@ func (a *AzureBlob) PutIfUnchanged(ctx context.Context, key, revision, commitID 
 	}
 	if commitID != "" {
 		opts.Metadata = map[string]*string{commitMetadata: &commitID}
+		if strings.HasPrefix(commitID, SymlinkPrefix) {
+			marker := "1"
+			opts.Metadata[symlinkMetadata] = &marker
+		}
 	}
 	var err error
 	if _, durable := ctx.Value(uploadCheckpointKey{}).(uploadCheckpoint); durable && commitID != "" {

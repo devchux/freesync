@@ -3,11 +3,14 @@
 package drive
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"io"
 	"io/fs"
+	"log"
 	"math"
+	"os"
 	"path"
 	"sync"
 	"sync/atomic"
@@ -23,6 +26,10 @@ type cloudWriteRemote interface {
 	StageWriteSession(context.Context, string, string, int64, int64, []byte) error
 	ReadWriteSession(context.Context, string, string, int64, []byte) (int, error)
 	PublishWriteSession(context.Context, string, string, int64) (string, error)
+}
+
+type bufferedDirectRemote interface {
+	CommitBufferedFile(context.Context, string, string, string, io.ReadSeeker, bool) (string, error)
 }
 
 type smallCloudRemote interface {
@@ -51,6 +58,9 @@ type cloudEdit struct {
 	session           string
 	sequence          int64
 	dirty, appendMode bool
+	direct            bool
+	draft             *os.File
+	draftErr          error
 }
 
 func (f *filesystem) writable() bool { return f.queue != nil || f.cloud != nil }
@@ -87,6 +97,23 @@ func (f *filesystem) beginCloudEdit(name, key string, flags int, create bool) (i
 		}
 	}
 	return 0, f.addHandle(&openFile{info: info, cloud: edit, cloudWriter: true})
+}
+
+func (f *filesystem) beginBufferedDirect(info storage.FileInfo, flags int) uint64 {
+	edit := &cloudEdit{info: info, direct: true, buffered: true, dirty: true, appendMode: flags&fuse.O_APPEND != 0}
+	object := info.Object
+	object.Size, object.LastModified = 0, time.Now()
+	edit.attributes.Store(&object)
+	return f.addHandle(&openFile{info: info, cloud: edit, cloudWriter: true})
+}
+
+func (f *filesystem) hasPendingParent(key string) bool {
+	for parent := parentKey(key); parent != ""; parent = parentKey(parent) {
+		if f.pendingDirectory(parent) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *filesystem) startCloudSession(ctx context.Context, edit *cloudEdit) error {
@@ -177,6 +204,13 @@ func (f *filesystem) readCloud(edit *cloudEdit, data []byte, offset int64) int {
 	if edit.buffered {
 		return copy(data, edit.buffer[offset:])
 	}
+	if edit.draft != nil {
+		n, err := edit.draft.ReadAt(data, offset)
+		if err != nil && err != io.EOF {
+			return fileStatus(err)
+		}
+		return n
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	total := 0
@@ -207,6 +241,9 @@ func (f *filesystem) publishCloud(edit *cloudEdit) error {
 	if edit.closed {
 		return edit.closeErr
 	}
+	if edit.draftErr != nil {
+		return edit.draftErr
+	}
 	if !edit.dirty {
 		return nil
 	}
@@ -222,8 +259,18 @@ func (f *filesystem) publishCloud(edit *cloudEdit) error {
 	}
 	var revision string
 	var err error
+	replay := edit.publishing
 	edit.publishing = true
-	if edit.buffered {
+	if edit.direct {
+		if edit.commitID == "" {
+			edit.commitID = rand.Text()
+		}
+		var body io.ReadSeeker = bytes.NewReader(edit.buffer)
+		if edit.draft != nil {
+			body = io.NewSectionReader(edit.draft, 0, edit.attributes.Load().Size)
+		}
+		revision, err = f.directFiles.CommitBufferedFile(ctx, edit.info.Key, edit.info.Revision, edit.commitID, body, replay)
+	} else if edit.buffered {
 		if edit.commitID == "" {
 			edit.commitID = rand.Text()
 		}
@@ -264,11 +311,53 @@ func (f *filesystem) modifyCloud(ctx context.Context, edit *cloudEdit, offset in
 			edit.updateSize(offset, len(data))
 			return nil
 		}
+		if edit.direct {
+			return f.modifyDirectDraft(ctx, edit, offset, data)
+		}
 		if err := f.spillCloudBuffer(ctx, edit); err != nil {
 			return err
 		}
 	}
+	if edit.direct {
+		return f.modifyDirectDraft(ctx, edit, offset, data)
+	}
 	return f.stageCloud(ctx, edit, offset, data)
+}
+
+func (f *filesystem) modifyDirectDraft(ctx context.Context, edit *cloudEdit, offset int64, data []byte) error {
+	if edit.draftErr != nil {
+		return edit.draftErr
+	}
+	if edit.draft == nil {
+		draft, err := os.CreateTemp(f.queue.dir, "edit-*")
+		if err != nil {
+			return err
+		}
+		if edit.buffered {
+			_, err = draft.Write(edit.buffer)
+		} else {
+			err = f.download(ctx, edit.info, draft)
+		}
+		if err != nil {
+			draft.Close()
+			os.Remove(draft.Name())
+			return err
+		}
+		edit.draft = draft
+		f.freeCloudBuffer(edit)
+	}
+	var err error
+	if len(data) == 0 {
+		err = edit.draft.Truncate(offset)
+	} else {
+		_, err = edit.draft.WriteAt(data, offset)
+	}
+	if err == nil {
+		edit.updateSize(offset, len(data))
+	} else {
+		edit.draftErr = err
+	}
+	return err
 }
 
 func (f *filesystem) resizeCloudBuffer(edit *cloudEdit, size int) bool {
@@ -356,6 +445,18 @@ func (f *filesystem) releaseCloudHandle(handle uint64, file *openFile) int {
 			err = f.publishCloud(file.cloud)
 			file.cloud.closed, file.cloud.closeErr = true, err
 			f.freeCloudBuffer(file.cloud)
+			if draft := file.cloud.draft; draft != nil {
+				draft.Close()
+				if err == nil {
+					os.Remove(draft.Name())
+				} else {
+					log.Printf("FreeSync could not publish %q. Local edit retained at %s", file.info.Key, draft.Name())
+				}
+				file.cloud.draft = nil
+			}
+			if file.cloud.direct {
+				f.queue.endEdit(file.info.Key)
+			}
 		}
 	}
 	f.mu.Lock()

@@ -546,3 +546,57 @@ func TestWriteQueueRetainsCorruptedSnapshotOnReplay(t *testing.T) {
 		t.Fatalf("staged snapshot was discarded: %v", err)
 	}
 }
+
+type testStagedMover struct{ *testCopyMover }
+
+func (*testStagedMover) CopyMove(context.Context, string, string, string, string, string, bool) error {
+	return storage.ErrNativeMoveUnsupported
+}
+
+func (r *testStagedMover) StageCopyMove(ctx context.Context, item storage.MoveObject, id string, replay bool, body io.ReadWriteSeeker) error {
+	source := r.files[item.Source]
+	if source.revision != item.Revision {
+		return storage.ErrFileChanged
+	}
+	if _, err := io.WriteString(body, source.body); err != nil {
+		return err
+	}
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return r.CommitWrite(ctx, item.Destination, item.DestinationRevision, id, replay, body)
+}
+
+func TestWriteQueueStagesDirectoryMoveWithoutServerCopy(t *testing.T) {
+	offline := errors.New("offline before delete")
+	remote := &testStagedMover{&testCopyMover{
+		testRemote: testRemote{files: map[string]testObject{
+			"source/nested/file.txt": {body: "contents", revision: "base"},
+		}},
+		finishErr: offline,
+	}}
+	dir := t.TempDir()
+	queue, err := openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := storage.MoveObject{Source: "source/nested/file.txt", Destination: "destination/nested/file.txt", Revision: "base"}
+	err = queue.moveByCopy(t.Context(), writeJob{Key: "destination", Source: "source", Tree: []storage.MoveObject{item}}, nil)
+	job, ok := queue.pending(item.Source)
+	queue.close()
+	if !errors.Is(err, offline) || !ok || job.TreeProgress != 1 || len(remote.files) != 2 {
+		t.Fatalf("staged move did not preserve both files before deleting: %+v, %v", job, err)
+	}
+	queue, err = openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	remote.finishErr = nil
+	if err := queue.process(t.Context(), job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.files) != 1 || remote.files[item.Destination].body != "contents" || remote.commits != 1 {
+		t.Fatalf("staged move retried its completed upload or lost data: %+v", remote.files)
+	}
+}

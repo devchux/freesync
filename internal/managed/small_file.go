@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/devchux/freesync/internal/database"
 	"github.com/devchux/freesync/internal/storage"
@@ -20,8 +21,16 @@ func (s *Server) commitSmallFile(w http.ResponseWriter, r *http.Request, drive, 
 	if id == "" || len(id) > 128 {
 		return fs.ErrInvalid
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, smallFileLimit))
-	if err != nil {
+	limit := int64(smallFileLimit)
+	symlink := r.PathValue("action") == "symlink"
+	if symlink {
+		if base != "" {
+			return fs.ErrInvalid
+		}
+		limit = storage.MaxSymlinkSize
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil || (symlink && !storage.ValidSymlinkTarget(string(data))) {
 		return fs.ErrInvalid
 	}
 	ctx := r.Context()
@@ -40,7 +49,8 @@ func (s *Server) commitSmallFile(w http.ResponseWriter, r *http.Request, drive, 
 	if err != nil {
 		return err
 	}
-	if receipt.Path != key || receipt.Base != base || receipt.PublishedRevision == "" {
+	if receipt.Path != key || receipt.Base != base || receipt.PublishedRevision == "" ||
+		strings.HasPrefix(receipt.PublishedRevision, storage.SymlinkPrefix) != symlink {
 		return storage.ErrFileChanged
 	}
 	return json.NewEncoder(w).Encode(receipt.PublishedRevision)
@@ -57,4 +67,14 @@ func (c *Client) CommitSmallFile(ctx context.Context, key, revision, id string, 
 	var published string
 	err = json.NewDecoder(body).Decode(&published)
 	return published, err
+}
+
+func (c *Client) CreateSymlink(ctx context.Context, key, id, target string) error {
+	body, err := c.Request(ctx, http.MethodPut, "symlink", url.Values{
+		"path": {key}, "commit": {id},
+	}, bytes.NewBufferString(target))
+	if err != nil {
+		return err
+	}
+	return body.Close()
 }

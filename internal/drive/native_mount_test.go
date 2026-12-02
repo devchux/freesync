@@ -27,7 +27,7 @@ func TestNativeMountRoundTrip(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	remote := &testRemote{files: map[string]testObject{"ready.txt": {body: "ready", revision: "ready"}}}
+	remote := symlinkTestRemote{&testRemote{files: map[string]testObject{"ready.txt": {body: "ready", revision: "ready"}}}}
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
@@ -74,6 +74,18 @@ func TestNativeMountRoundTrip(t *testing.T) {
 	data, err := os.ReadFile(name)
 	if err != nil || string(data) != "durable content" {
 		t.Fatalf("read through native mount = %q, %v", data, err)
+	}
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(root, "ready-link")
+		if err := os.Symlink("ready.txt", link); err != nil {
+			t.Fatal(err)
+		}
+		if target, err := os.Readlink(link); err != nil || target != "ready.txt" {
+			t.Fatalf("readlink through native mount = %q, %v", target, err)
+		}
+		if data, err := os.ReadFile(link); err != nil || string(data) != "ready" {
+			t.Fatalf("read through native symlink = %q, %v", data, err)
+		}
 	}
 	if os.Getenv("FREESYNC_TEST_NATIVE_COPY") == "1" {
 		t.Run("CopyMetadataOperations", func(t *testing.T) {

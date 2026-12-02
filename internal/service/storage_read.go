@@ -104,3 +104,8 @@ func (s *Storage) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	}
 	return nil, errors.New("streaming is unavailable for this storage backend")
 }
+
+// SymlinkMetadataInStat reports whether directory listings need a metadata lookup to identify links.
+func (s *Storage) SymlinkMetadataInStat() bool {
+	return s.WritableMount()
+}

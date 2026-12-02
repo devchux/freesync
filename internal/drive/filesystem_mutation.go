@@ -185,7 +185,7 @@ func (f *filesystem) stageRename(ctx context.Context, source storage.FileInfo, d
 		return err
 	}
 	job := writeJob{Key: destination, Revision: revision, Source: source.Key, SourceRevision: source.Revision,
-		Body: filepath.Base(body.Name()), Size: source.Size, Modified: source.LastModified}
+		Body: filepath.Base(body.Name()), Symlink: source.Symlink, Size: source.Size, Modified: source.LastModified}
 	if err := f.queue.enqueue(job); err != nil {
 		if errors.Is(err, errJournalUnavailable) {
 			return fmt.Errorf("local rename data retained at %s: %w", body.Name(), err)

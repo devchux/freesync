@@ -116,13 +116,13 @@ Connect an S3 bucket or Azure Blob container with `freesync drive setup`, then u
 freesync drive mount --write
 ```
 
-On macOS or Linux, `make mount-write` builds and runs the same command. For Azure or S3, the connection needs permission to list, read, write, and delete files. SFTP and Cloudinary currently use read-only mounts.
+On macOS or Linux, `make mount-write` builds and runs the same command. For Azure or S3, the connection needs permission to list, read, write, and delete files. SFTP and Cloudinary currently use read-only mounts. Writable S3, Azure Blob, and self-hosted managed mounts support symbolic links. Relative targets are stored as written and resolve from the directory containing the link. For managed drives, update both the server and the mount client to use this feature.
 
 FreeSync stores queue metadata in the database selected by `freesync setup`. SQLite, PostgreSQL, and MySQL all work. A drive-only setup without saved database settings uses the default SQLite database. Staged file contents stay on the machine that edited them, even with a shared database.
 
 FreeSync resumes queued operations when you remount the same storage connection using the same database. Let pending operations finish before switching databases. If the database becomes unavailable while recording a change, FreeSync keeps the local data. Restore the database connection and remount to reconcile the queue. A successful save means FreeSync accepted the local change. It can take longer for the upload to reach storage. If the remote file changes before a queued save commits, FreeSync keeps the local copy and prints its location. Pending files and conflicts live under `freesync/writes` in your OS configuration directory. Keep this directory while uploads are pending. FreeSync does not enable cloud versioning.
 
-Direct writable mounts can move files and folders within supported S3 and Azure storage without routing file contents through the mount. S3 Express supports atomic file rename, and Azure Data Lake accounts with a hierarchical namespace support native path rename. On flat object stores, folder moves copy the planned objects before deleting sources and can resume from the local write journal. Other clients can observe intermediate keys. A direct folder move requires an unused destination.
+S3 Express supports atomic file rename, and Azure Data Lake accounts with a hierarchical namespace support native path rename. On flat object stores, FreeSync copies the planned objects before deleting sources and can resume from the local write journal. When server-side copy is unavailable, it stages one file at a time on local disk and uploads it to the destination. Other clients can observe intermediate keys. Directory renames can replace an explicit empty directory.
 
 For a custom S3 endpoint, set `conditionalCopyMoves` to `true` in the S3 section of `storage.json` only if the endpoint enforces source copy conditions, destination conditions on copy and multipart completion, and conditional deletion. Support for the S3 API alone does not establish these guarantees.
 
@@ -166,7 +166,7 @@ Bob must sign up before Alice invites him. FreeSync prompts for the password in 
 
 Email addresses identify accounts on this server. The server does not send email verification messages or invitations. In the shared-drive dashboard, owners can create a single-use invite link for a specific email address and send it themselves. The recipient can create an account before accepting. Links expire after seven days and are not carried into a restored server.
 
-Writable managed mounts can create and remove empty directories and rename directory trees to unused paths. A rename moves current files in a single metadata transaction. Retained versions stay at their original paths.
+Writable managed mounts can create and remove empty directories and rename directory trees to unused paths or over empty directories. A rename moves current files in a single metadata transaction. Retained versions stay at their original paths.
 
 The mount reports pending, committed, and conflicted saves in its terminal. If two users edit the same revision, the first commit becomes the current file and FreeSync prints the location of the other user's staged copy. Copy that staged file before resolving the conflict. The server checks revisions inside the publication transaction with file history off. Separate drives can publish concurrently.
 

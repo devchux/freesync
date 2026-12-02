@@ -93,11 +93,15 @@ func (f *filesystem) beginEdit(name string, flags int, create bool) (int, uint64
 			return fileStatus(err), 0
 		}
 	}
+	truncate := flags&fuse.O_TRUNC != 0
+	if f.directFiles != nil && previous == nil && (missing || truncate) && !f.hasPendingParent(key) {
+		opened = true
+		return 0, f.beginBufferedDirect(info, flags)
+	}
 	file, err := os.CreateTemp(f.queue.dir, "edit-*")
 	if err != nil {
 		return fileStatus(err), 0
 	}
-	truncate := flags&fuse.O_TRUNC != 0
 	var delta *writeDelta
 	if previous != nil && job.Delta != nil && !truncate {
 		delta = job.Delta.clone()
@@ -146,7 +150,13 @@ func (f *filesystem) editInfo(ctx context.Context, name, key string, create bool
 	if create && flags&fuse.O_EXCL != 0 {
 		return storage.FileInfo{}, false, fs.ErrExist
 	}
+	if entry.File.Symlink {
+		return storage.FileInfo{}, false, fuse.Error(-fuse.ELOOP)
+	}
 	info, err := f.editableFile(ctx, key)
+	if err == nil && info.Symlink {
+		err = fuse.Error(-fuse.ELOOP)
+	}
 	return info, false, err
 }
 
@@ -345,7 +355,7 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 	if size < 0 {
 		return -fuse.EINVAL
 	}
-	if f.cloud != nil {
+	if file := f.handle(handle); f.cloud != nil || (file != nil && file.cloud != nil) {
 		return f.truncateCloudHandle(name, size, handle)
 	}
 	f.mutations.Lock()

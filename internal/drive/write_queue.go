@@ -44,6 +44,7 @@ type writeJob struct {
 	SourceRevision string
 	Body           string
 	Size           int64
+	Symlink        bool                 `json:",omitempty"`
 	CopyMove       bool                 `json:",omitempty"`
 	Tree           []storage.MoveObject `json:",omitempty"`
 	TreeProgress   int                  `json:",omitempty"`
@@ -186,6 +187,9 @@ func (q *writeQueue) enqueue(job writeJob) error {
 		}
 	}
 	job.ID = rand.Text()
+	if job.Symlink {
+		job.ID = storage.SymlinkPrefix + job.ID
+	}
 	return q.record(job)
 }
 
@@ -592,7 +596,7 @@ func (q *writeQueue) applyTreeMove(ctx context.Context, remote copyMoveRemote, j
 		id := fmt.Sprintf("%s-%d", job.ID, index)
 		var err error
 		if job.TreeProgress < count {
-			err = remote.CopyMove(ctx, item.Source, item.Revision, item.Destination, "", id, replay)
+			err = q.copyTreeObject(ctx, remote, item, id, replay)
 		} else {
 			err = remote.FinishCopyMove(ctx, item.Source, item.Revision, item.Destination, id)
 		}
@@ -609,6 +613,28 @@ func (q *writeQueue) applyTreeMove(ctx context.Context, remote copyMoveRemote, j
 		replay = false
 	}
 	return checker.CheckDirectoryMoveSource(ctx, job.Source)
+}
+
+// The source remains available until every destination has been copied, so a
+// retry can recreate the scratch file without retaining a second local copy.
+func (q *writeQueue) copyTreeObject(ctx context.Context, remote copyMoveRemote, item storage.MoveObject, id string, replay bool) error {
+	err := remote.CopyMove(ctx, item.Source, item.Revision, item.Destination, item.DestinationRevision, id, replay)
+	if !errors.Is(err, storage.ErrNativeMoveUnsupported) {
+		return err
+	}
+	stager, ok := remote.(interface {
+		StageCopyMove(context.Context, storage.MoveObject, string, bool, io.ReadWriteSeeker) error
+	})
+	if !ok {
+		return err
+	}
+	body, err := os.CreateTemp(q.dir, moveScratchPrefix+"*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(body.Name())
+	defer body.Close()
+	return stager.StageCopyMove(ctx, item, id, replay, body)
 }
 
 func (q *writeQueue) apply(ctx context.Context, job writeJob, replay bool) error {

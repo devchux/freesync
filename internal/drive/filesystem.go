@@ -49,6 +49,7 @@ type filesystem struct {
 	queue        *writeQueue
 	cloud        cloudWriteRemote
 	smallFiles   smallCloudRemote
+	directFiles  bufferedDirectRemote
 	cloudBuffers chan struct{}
 	cloudUploads chan struct{}
 	mutations    sync.Mutex
@@ -65,11 +66,17 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 		files.cloud, _ = store.(cloudWriteRemote)
 		if files.cloud != nil {
 			cacheConfig.DiskPath = ""
-			files.cloudUploads = make(chan struct{}, 8)
 			if small, ok := store.(smallCloudRemote); ok && small.SmallFileSupported() {
 				files.smallFiles = small
-				files.cloudBuffers = make(chan struct{}, cloudBufferBudget/cloudSmallFileLimit)
 			}
+		} else {
+			files.directFiles, _ = store.(bufferedDirectRemote)
+		}
+		if files.cloud != nil || files.directFiles != nil {
+			files.cloudUploads = make(chan struct{}, 8)
+		}
+		if files.smallFiles != nil || files.directFiles != nil {
+			files.cloudBuffers = make(chan struct{}, cloudBufferBudget/cloudSmallFileLimit)
 		}
 	}
 	files.directories = cache.New[string, []service.DriveEntry](cacheConfig.MetadataTTL, 64)
@@ -348,7 +355,7 @@ func visibleName(name string) bool {
 }
 
 func (j writeJob) object() storage.Object {
-	return storage.Object{Key: j.Key, Size: j.Size, LastModified: j.Modified}
+	return storage.Object{Symlink: j.Symlink, Key: j.Key, Size: j.Size, LastModified: j.Modified}
 }
 
 func (file *openFile) entry() service.DriveEntry {
@@ -435,6 +442,9 @@ func (f *filesystem) Getattr(name string, stat *fuse.Stat_t, handle uint64) int 
 	if err != nil {
 		return fileStatus(err)
 	}
+	if err := f.resolveSymlinkType(ctx, &entry); err != nil {
+		return fileStatus(err)
+	}
 	f.setAttributes(stat, entry)
 	f.applyMountAttributes(name, stat)
 	return 0
@@ -455,6 +465,9 @@ func (f *filesystem) setAttributes(stat *fuse.Stat_t, entry service.DriveEntry) 
 	stat.Mode = fuse.S_IFREG | 0o444
 	if f.writable() {
 		stat.Mode = fuse.S_IFREG | 0o600
+	}
+	if entry.File.Symlink {
+		stat.Mode = fuse.S_IFLNK | 0o777
 	}
 	stat.Nlink = 1
 	stat.Size = entry.File.Size
@@ -558,13 +571,14 @@ func (f *filesystem) Open(name string, flags int) (int, uint64) {
 	if entry.Directory {
 		return -fuse.EISDIR, 0
 	}
-	if f.cloud != nil {
-		if edit := f.activeEdit(entry.File.Key); edit != nil {
-			return 0, f.addHandle(&openFile{cloud: edit.cloud})
-		}
+	if entry.File.Symlink {
+		return -fuse.ELOOP, 0
+	}
+	if edit := f.activeEdit(entry.File.Key); edit != nil && edit.cloud != nil {
+		return 0, f.addHandle(&openFile{cloud: edit.cloud})
 	}
 	if f.queue != nil {
-		if edit := f.activeEdit(entry.File.Key); edit != nil {
+		if edit := f.activeEdit(entry.File.Key); edit != nil && edit.local != nil {
 			if local, err := os.Open(edit.local.Name()); err == nil {
 				return 0, f.addHandle(&openFile{info: edit.info, local: local, delta: edit.delta})
 			}
@@ -577,13 +591,12 @@ func (f *filesystem) Open(name string, flags int) (int, uint64) {
 			return fileStatus(err), 0
 		}
 	}
-	file, err := f.metadata.Load(entry.File.Key, func() (storage.FileInfo, error) {
-		return catalogLoad(ctx, f, "file:"+entry.File.Key, func() (storage.FileInfo, error) {
-			return f.store.Stat(ctx, entry.File.Key)
-		})
-	})
+	file, err := f.cachedFileInfo(ctx, entry.File.Key)
 	if err != nil {
 		return fileStatus(err), 0
+	}
+	if file.Symlink {
+		return -fuse.ELOOP, 0
 	}
 	return 0, f.addHandle(&openFile{info: file})
 }

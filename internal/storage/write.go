@@ -16,9 +16,10 @@ var ErrNativeMoveUnsupported = errors.New("native move is unavailable for this s
 
 // MoveObject describes an observed object in a directory move.
 type MoveObject struct {
-	Source      string
-	Destination string
-	Revision    string
+	Source              string
+	Destination         string
+	Revision            string
+	DestinationRevision string `json:",omitempty"`
 }
 
 func remainingSize(body io.ReadSeeker) (int64, error) {

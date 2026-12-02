@@ -65,7 +65,68 @@ func (a *AzureBlob) RenameDirectory(ctx context.Context, source, destination str
 	if err != nil {
 		return err
 	}
-	return a.renamePath(ctx, endpoint, source, info.Revision, destination, "")
+	revision, err := a.directoryRenameRevision(ctx, endpoint, destination)
+	if err != nil {
+		return err
+	}
+	if revision != "" {
+		children, err := a.ListDirectory(ctx, destination+"/")
+		if err != nil {
+			return err
+		}
+		for _, child := range children {
+			if child.Key != destination+"/" || child.Size != 0 {
+				return ErrDirectoryNotEmpty
+			}
+		}
+	}
+	return a.renamePath(ctx, endpoint, source, info.Revision, destination, revision)
+}
+
+func (a *AzureBlob) directoryRenameRevision(ctx context.Context, endpoint *url.URL, key string) (string, error) {
+	target := *endpoint
+	target.Path = "/" + a.container + "/" + key
+	req, err := a.pathRequest(ctx, http.MethodHead, &target)
+	if err != nil {
+		return "", err
+	}
+	response, err := azurePathClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusNotFound:
+		return "", nil
+	case http.StatusForbidden:
+		return "", fs.ErrPermission
+	case http.StatusOK:
+		if response.Header.Get("x-ms-resource-type") != "directory" {
+			return "", fs.ErrExist
+		}
+		revision := response.Header.Get("ETag")
+		if revision == "" || revision == "*" {
+			return "", ErrFileChanged
+		}
+		return revision, nil
+	default:
+		return "", fmt.Errorf("Azure Data Lake path properties returned HTTP %d (%s)", response.StatusCode, response.Header.Get("x-ms-error-code"))
+	}
+}
+
+func (a *AzureBlob) pathRequest(ctx context.Context, method string, endpoint *url.URL) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, endpoint.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	token, err := a.credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{"https://storage.azure.com/.default"}})
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token.Token)
+	req.Header.Set("x-ms-version", "2023-11-03")
+	req.Header.Set("x-ms-date", time.Now().UTC().Format(http.TimeFormat))
+	return req, nil
 }
 
 func (a *AzureBlob) renamePath(ctx context.Context, endpoint *url.URL, source, sourceRevision, destination, revision string) error {
@@ -77,17 +138,10 @@ func (a *AzureBlob) renamePath(ctx context.Context, endpoint *url.URL, source, s
 	params := url.Values{"mode": {"posix"}}
 	for {
 		endpoint.RawQuery = params.Encode()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint.String(), nil)
+		req, err := a.pathRequest(ctx, http.MethodPut, endpoint)
 		if err != nil {
 			return err
 		}
-		token, err := a.credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{"https://storage.azure.com/.default"}})
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+token.Token)
-		req.Header.Set("x-ms-version", "2023-11-03")
-		req.Header.Set("x-ms-date", time.Now().UTC().Format(http.TimeFormat))
 		req.Header.Set("x-ms-rename-source", renameSource)
 		if params.Get("continuation") == "" {
 			req.Header.Set("x-ms-source-if-match", sourceRevision)
@@ -113,6 +167,9 @@ func (a *AzureBlob) renamePath(ctx context.Context, endpoint *url.URL, source, s
 			}
 			params.Set("continuation", continuation)
 		case http.StatusNotFound, http.StatusPreconditionFailed, http.StatusConflict:
+			if response.Header.Get("x-ms-error-code") == "DirectoryNotEmpty" {
+				return ErrDirectoryNotEmpty
+			}
 			return ErrFileChanged
 		case http.StatusForbidden:
 			return fs.ErrPermission

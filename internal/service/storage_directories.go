@@ -108,8 +108,19 @@ func (s *Storage) PlanDirectoryMove(ctx context.Context, source, destination str
 	if err != nil {
 		return nil, err
 	}
+	var destinationRevision string
 	if len(dest) > 0 {
-		return nil, fs.ErrExist
+		if len(dest) != 1 || dest[0].Key != destination+"/" || dest[0].Size != 0 {
+			return nil, storage.ErrDirectoryNotEmpty
+		}
+		marker, err := s.Stat(ctx, destination+"/")
+		if err != nil {
+			return nil, err
+		}
+		if marker.Revision == "" || marker.Revision == "*" || marker.Size != 0 {
+			return nil, storage.ErrFileChanged
+		}
+		destinationRevision = marker.Revision
 	}
 	prefix := source + "/"
 	objects, err := s.List(ctx, prefix)
@@ -132,16 +143,13 @@ func (s *Storage) PlanDirectoryMove(ctx context.Context, source, destination str
 		if info.Revision == "" || info.Revision == "*" {
 			return nil, storage.ErrFileChanged
 		}
-		if !s.CanCopyMove(info.Size) && !emptyDirectoryMarker(object.Key, info.Size) {
-			return nil, storage.ErrNativeMoveUnsupported
+		item := storage.MoveObject{Source: object.Key, Destination: destination + "/" + suffix, Revision: info.Revision}
+		if suffix == "" {
+			item.DestinationRevision = destinationRevision
 		}
-		plan = append(plan, storage.MoveObject{Source: object.Key, Destination: destination + "/" + suffix, Revision: info.Revision})
+		plan = append(plan, item)
 	}
 	return plan, nil
-}
-
-func emptyDirectoryMarker(key string, size int64) bool {
-	return size == 0 && strings.HasSuffix(key, "/")
 }
 
 func (s *Storage) CheckDirectoryMoveSource(ctx context.Context, source string) error {

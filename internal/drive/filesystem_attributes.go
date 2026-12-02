@@ -4,9 +4,12 @@ package drive
 
 import (
 	"context"
+	"os"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/devchux/freesync/internal/service"
 	"github.com/winfsp/cgofuse/fuse"
 )
 
@@ -46,8 +49,7 @@ func (f *filesystem) updateMountAttributes(name string, update func(*mountAttrib
 	if !f.writable() {
 		return -fuse.EROFS
 	}
-	f.mutations.Lock()
-	defer f.mutations.Unlock()
+	defer f.reservePaths(name)()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := f.lookup(ctx, name); err != nil {
@@ -84,16 +86,60 @@ func (f *filesystem) moveMountAttributes(from, to string) {
 	defer f.attributeMu.Unlock()
 	moved := make(map[string]mountAttributes)
 	for name, attrs := range f.attributes {
-		if name == from || strings.HasPrefix(name, from+"/") {
+		if pathWithin(name, from) {
 			if to != "" {
 				moved[to+strings.TrimPrefix(name, from)] = attrs
 			}
 			delete(f.attributes, name)
-		} else if to != "" && (name == to || strings.HasPrefix(name, to+"/")) {
+		} else if to != "" && pathWithin(name, to) {
 			delete(f.attributes, name)
 		}
 	}
 	for name, attrs := range moved {
 		f.attributes[name] = attrs
 	}
+}
+
+func (f *filesystem) Getattr(name string, stat *fuse.Stat_t, handle uint64) int {
+	if file := f.handle(handle); file != nil {
+		f.setAttributes(stat, file.entry())
+		f.applyMountAttributes(name, stat)
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	entry, err := f.lookup(ctx, name)
+	if err != nil {
+		return fileStatus(err)
+	}
+	if err := f.resolveSymlinkType(ctx, &entry); err != nil {
+		return fileStatus(err)
+	}
+	f.setAttributes(stat, entry)
+	f.applyMountAttributes(name, stat)
+	return 0
+}
+
+func (f *filesystem) setAttributes(stat *fuse.Stat_t, entry service.DriveEntry) {
+	if runtime.GOOS != "windows" {
+		stat.Uid, stat.Gid = uint32(os.Getuid()), uint32(os.Getgid())
+	}
+	if entry.Directory {
+		stat.Mode = fuse.S_IFDIR | 0o555
+		stat.Nlink = 2
+		if f.writable() {
+			stat.Mode = fuse.S_IFDIR | 0o700
+		}
+		return
+	}
+	stat.Mode = fuse.S_IFREG | 0o444
+	if f.writable() {
+		stat.Mode = fuse.S_IFREG | 0o600
+	}
+	if entry.File.Symlink {
+		stat.Mode = fuse.S_IFLNK | 0o777
+	}
+	stat.Nlink = 1
+	stat.Size = entry.File.Size
+	stat.Mtim = fuse.NewTimespec(entry.File.LastModified)
 }

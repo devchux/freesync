@@ -1,6 +1,6 @@
 import { Eye, Grid2X2, List, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
-import { Link, useSearchParams, type To } from "react-router-dom";
+import { Link, type To } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -13,22 +13,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatFileSize, mediaPreviewType, type FileView } from "@/features/dashboard/lib/files";
+import { formatFileSize, mediaPreviewType, type FileView, type Selection } from "@/features/dashboard/lib/files";
 import type { SavedConnection } from "../types";
-import { FileActions, type FileAction, type Selection } from "./file-actions";
+import { FileActions, type FileAction } from "./file-actions";
 import { FileThumbnail, FileVisual } from "./file-visual";
-
-export function useFileView() {
-  const [params, setParams] = useSearchParams();
-  const view: FileView = params.get("view") === "list" ? "list" : "grid";
-  function setView(next: FileView) {
-    const search = new URLSearchParams(params);
-    if (next === "list") search.set("view", "list");
-    else search.delete("view");
-    setParams(search, { replace: true });
-  }
-  return { view, setView };
-}
 
 export function FileViewToggle({ view, setView }: {
   view: FileView;

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"io/fs"
 	"log"
@@ -122,7 +123,7 @@ func (f *filesystem) startCloudSession(ctx context.Context, edit *cloudEdit) err
 	}
 	id, err := f.cloud.BeginWriteSession(ctx, edit.info.Key, edit.info.Revision)
 	if err != nil {
-		return err
+		return f.cloudWriteError(edit.info.Key, err)
 	}
 	edit.session, edit.sequence = id, 0
 	return nil
@@ -247,39 +248,15 @@ func (f *filesystem) publishCloud(edit *cloudEdit) error {
 	if !edit.dirty {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	lifetime := f.commandCtx
+	if lifetime == nil {
+		lifetime = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(lifetime, 5*time.Minute)
 	defer cancel()
-	if f.cloudUploads != nil {
-		select {
-		case f.cloudUploads <- struct{}{}:
-			defer func() { <-f.cloudUploads }()
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	var revision string
-	var err error
-	replay := edit.publishing
-	edit.publishing = true
-	if edit.direct {
-		if edit.commitID == "" {
-			edit.commitID = rand.Text()
-		}
-		var body io.ReadSeeker = bytes.NewReader(edit.buffer)
-		if edit.draft != nil {
-			body = io.NewSectionReader(edit.draft, 0, edit.attributes.Load().Size)
-		}
-		revision, err = f.directFiles.CommitBufferedFile(ctx, edit.info.Key, edit.info.Revision, edit.commitID, body, replay)
-	} else if edit.buffered {
-		if edit.commitID == "" {
-			edit.commitID = rand.Text()
-		}
-		revision, err = f.smallFiles.CommitSmallFile(ctx, edit.info.Key, edit.info.Revision, edit.commitID, edit.buffer)
-	} else {
-		revision, err = f.cloud.PublishWriteSession(ctx, edit.info.Key, edit.session, edit.sequence)
-	}
+	revision, err := f.retryCloudCommit(ctx, edit)
 	if err != nil {
-		return err
+		return f.cloudWriteError(edit.info.Key, err)
 	}
 	if revision == "" {
 		return fs.ErrInvalid
@@ -288,8 +265,74 @@ func (f *filesystem) publishCloud(edit *cloudEdit) error {
 	edit.info.Revision = revision
 	edit.session, edit.commitID, edit.dirty, edit.publishing = "", "", false, false
 	f.freeCloudBuffer(edit)
-	f.invalidateWrite(writeJob{Key: edit.info.Key})
+	entry := edit.entry()
+	f.changeWriteCatalog(writeJob{Key: edit.info.Key}, &entry, false)
+	f.mu.Lock()
+	f.recordWriteResult(edit.info.Key, nil)
+	f.mu.Unlock()
 	return nil
+}
+
+func (f *filesystem) retryCloudCommit(ctx context.Context, edit *cloudEdit) (string, error) {
+	const attempts = 3
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		// Keep time for another attempt if a request hangs within the upload
+		// deadline. A transport failure can arrive after the commit succeeded.
+		size := edit.attributes.Load().Size
+		timeout := min(5*time.Minute, 2*time.Minute+time.Duration(size/(64<<10))*time.Second)
+		request, cancel := context.WithTimeout(ctx, timeout)
+		revision, err := f.commitCloud(request, edit)
+		cancel()
+		if err == nil || writeNeedsAttention(err) || errors.Is(err, fs.ErrNotExist) || attempt == attempts-1 {
+			return revision, err
+		}
+		delay := time.NewTimer((250 * time.Millisecond) << attempt)
+		select {
+		case <-ctx.Done():
+			delay.Stop()
+			return "", ctx.Err()
+		case <-delay.C:
+		}
+	}
+}
+
+func (f *filesystem) commitCloud(ctx context.Context, edit *cloudEdit) (string, error) {
+	if f.cloudUploads != nil {
+		select {
+		case f.cloudUploads <- struct{}{}:
+			defer func() { <-f.cloudUploads }()
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	replay := edit.publishing
+	edit.publishing = true
+	if edit.direct || edit.buffered {
+		if edit.commitID == "" {
+			edit.commitID = rand.Text()
+		}
+	}
+	if edit.direct {
+		var body io.ReadSeeker = bytes.NewReader(edit.buffer)
+		if edit.draft != nil {
+			body = io.NewSectionReader(edit.draft, 0, edit.attributes.Load().Size)
+		}
+		return f.directFiles.CommitBufferedFile(ctx, edit.info.Key, edit.info.Revision, edit.commitID, body, replay)
+	}
+	if edit.buffered {
+		return f.smallFiles.CommitSmallFile(ctx, edit.info.Key, edit.info.Revision, edit.commitID, edit.buffer)
+	}
+	return f.cloud.PublishWriteSession(ctx, edit.info.Key, edit.session, edit.sequence)
+}
+
+func (f *filesystem) cloudWriteError(key string, err error) error {
+	if errors.Is(err, storage.ErrFileChanged) || errors.Is(err, fs.ErrExist) {
+		f.invalidateWrite(writeJob{Key: key})
+	}
+	return err
 }
 
 func (f *filesystem) modifyCloud(ctx context.Context, edit *cloudEdit, offset int64, data []byte) error {
@@ -333,28 +376,31 @@ func (f *filesystem) modifyDirectDraft(ctx context.Context, edit *cloudEdit, off
 		if err != nil {
 			return err
 		}
-		if edit.buffered {
-			_, err = draft.Write(edit.buffer)
-		} else {
-			err = f.download(ctx, edit.info, draft)
-		}
+		err = f.queue.withSpoolSize(draft, edit.attributes.Load().Size, func() error {
+			if edit.buffered {
+				_, err := draft.Write(edit.buffer)
+				return err
+			}
+			return f.download(ctx, edit.info, draft)
+		})
 		if err != nil {
 			draft.Close()
-			os.Remove(draft.Name())
+			f.queue.removeSpoolFile(draft.Name())
 			return err
 		}
 		edit.draft = draft
 		f.freeCloudBuffer(edit)
 	}
-	var err error
-	if len(data) == 0 {
-		err = edit.draft.Truncate(offset)
-	} else {
-		_, err = edit.draft.WriteAt(data, offset)
-	}
+	err := f.queue.withSpoolSize(edit.draft, offset+int64(len(data)), func() error {
+		if len(data) == 0 {
+			return edit.draft.Truncate(offset)
+		}
+		_, err := edit.draft.WriteAt(data, offset)
+		return err
+	})
 	if err == nil {
 		edit.updateSize(offset, len(data))
-	} else {
+	} else if !errors.Is(err, errSpoolFull) {
 		edit.draftErr = err
 	}
 	return err
@@ -448,7 +494,7 @@ func (f *filesystem) releaseCloudHandle(handle uint64, file *openFile) int {
 			if draft := file.cloud.draft; draft != nil {
 				draft.Close()
 				if err == nil {
-					os.Remove(draft.Name())
+					f.queue.removeSpoolFile(draft.Name())
 				} else {
 					log.Printf("FreeSync could not publish %q. Local edit retained at %s", file.info.Key, draft.Name())
 				}
@@ -462,7 +508,11 @@ func (f *filesystem) releaseCloudHandle(handle uint64, file *openFile) int {
 	f.mu.Lock()
 	delete(f.open, handle)
 	if file.cloudWriter && f.writers[file.info.Key] == file {
+		if file.cloud.closeErr != nil {
+			f.recordWriteResult(file.info.Key, file.cloud.closeErr)
+		}
 		delete(f.writers, file.info.Key)
+		f.writerEpoch++
 	}
 	f.mu.Unlock()
 	return fileStatus(err)

@@ -4,15 +4,22 @@ package drive
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/database"
+	"github.com/devchux/freesync/internal/service"
+	"github.com/devchux/freesync/internal/storage"
 )
 
 func (*testRemote) WritableMount() bool { return true }
@@ -24,6 +31,15 @@ func TestNativeMountRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	if runtime.GOOS != "windows" {
 		t.Setenv("HOME", dir)
+	}
+	if runtime.GOOS == "darwin" {
+		location := filepath.Join(dir, "FreeSync")
+		if err := os.Mkdir(location, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(location, ".DS_Store"), []byte("Finder metadata"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -121,4 +137,118 @@ func TestNativeMountRoundTrip(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The native wrapper test uses an offline file dependency and an isolated
+// package store so an install never downloads packages or modifies user caches.
+func TestNativeDeferredPnpmInstall(t *testing.T) {
+	if os.Getenv("FREESYNC_TEST_NATIVE_MOUNT") != "1" || runtime.GOOS == "windows" {
+		t.Skip("requires an enabled native Unix mount")
+	}
+	pnpmName := os.Getenv("FREESYNC_TEST_PNPM")
+	if pnpmName == "" {
+		pnpmName = "pnpm"
+	}
+	pnpm, err := exec.LookPath(pnpmName)
+	if err != nil {
+		t.Skip("pnpm is unavailable")
+	}
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	dependency := filepath.Join(dir, "dependency")
+	if err := os.Mkdir(dependency, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dependency, "package.json"), []byte(`{"name":"local-fixture","version":"1.0.0","main":"index.js"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dependency, "index.js"), []byte("module.exports = 42\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(map[string]any{"name": "project", "version": "1.0.0",
+		"dependencies": map[string]string{"local-fixture": "file:" + dependency}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := &nativeDeferredRemote{deferredRemote: deferredRemote{folderQueueRemote: folderQueueRemote{
+		testRemote: testRemote{files: map[string]testObject{"project/package.json": {body: string(manifest), revision: "base"}}},
+	}}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	run := &DeferredRun{Project: "project", Command: func(ctx context.Context, project string) error {
+		cmd := exec.CommandContext(ctx, pnpm, "install", "--offline", "--ignore-scripts",
+			"--store-dir", filepath.Join(dir, "pnpm-store"), "--cache-dir", filepath.Join(dir, "pnpm-cache"))
+		cmd.Dir = project
+		cmd.Env = append(os.Environ(), "CI=true", "COREPACK_ENABLE_NETWORK=0")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("pnpm install: %w\n%s", err, output)
+		}
+		info, err := os.Lstat(filepath.Join(project, "node_modules/local-fixture"))
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return fmt.Errorf("local dependency symlink missing: %v", err)
+		}
+		data, err := os.ReadFile(filepath.Join(project, "node_modules/local-fixture/index.js"))
+		if err != nil || string(data) != "module.exports = 42\n" {
+			return fmt.Errorf("local dependency contents = %q, %v", data, err)
+		}
+		remote.mu.Lock()
+		defer remote.mu.Unlock()
+		if len(remote.published) != 0 {
+			return fmt.Errorf("published during install: %v", remote.published)
+		}
+		return nil
+	}}
+	err = MountWithContext(ctx, remote, &WriteConfig{
+		SpoolDir: filepath.Join(dir, "spool"),
+		Database: database.Config{Type: database.SQLite, Address: filepath.Join(dir, "queue.sqlite")},
+		Deferred: run,
+	}, cache.Config{MetadataTTL: time.Second}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, ok := remote.files["project/node_modules/local-fixture"]
+	if !ok || !strings.HasPrefix(link.commitID, storage.SymlinkPrefix) {
+		t.Fatalf("cloud dependency link = %+v", link)
+	}
+}
+
+type nativeDeferredRemote struct {
+	mu sync.Mutex
+	deferredRemote
+}
+
+func (r *nativeDeferredRemote) ReadDir(ctx context.Context, key string) ([]service.DriveEntry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deferredRemote.ReadDir(ctx, key)
+}
+
+func (r *nativeDeferredRemote) Stat(ctx context.Context, key string) (storage.FileInfo, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deferredRemote.Stat(ctx, key)
+}
+
+func (r *nativeDeferredRemote) ReadRange(ctx context.Context, file storage.FileInfo, offset int64, dst []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deferredRemote.ReadRange(ctx, file, offset, dst)
+}
+
+func (r *nativeDeferredRemote) CommitWrite(ctx context.Context, key, revision, id string, replay bool, body io.ReadSeeker) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deferredRemote.CommitWrite(ctx, key, revision, id, replay, body)
+}
+
+func (r *nativeDeferredRemote) CommitDelete(ctx context.Context, key, revision string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deferredRemote.CommitDelete(ctx, key, revision)
+}
+
+func (r *nativeDeferredRemote) MakeDirectory(ctx context.Context, key string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deferredRemote.MakeDirectory(ctx, key)
 }

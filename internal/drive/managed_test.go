@@ -257,6 +257,40 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("DeferredDirectoryAndSymlink", func(t *testing.T) {
+		const folder = "deferred-fixture"
+		if err := alice.MakeDirectory(ctx, folder); err != nil {
+			t.Fatal(err)
+		}
+		revision, err := alice.DirectoryRevision(ctx, folder)
+		if err != nil || revision == "" {
+			t.Fatalf("directory revision = %q, %v", revision, err)
+		}
+		if err := alice.RemoveDirectoryRevision(ctx, folder, "stale"); !errors.Is(err, storage.ErrFileChanged) {
+			t.Fatalf("stale directory removal = %v", err)
+		}
+		if err := alice.RemoveDirectoryRevision(ctx, folder, revision); err != nil {
+			t.Fatal(err)
+		}
+		const key = "deferred-link"
+		if err := alice.CommitWrite(ctx, key, "", "deferred-link-file", false, strings.NewReader("file")); err != nil {
+			t.Fatal(err)
+		}
+		file, err := alice.Stat(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := alice.CommitSymlink(ctx, key, file.Revision, "deferred-link-replacement", []byte("../dependency")); err != nil {
+			t.Fatal(err)
+		}
+		link, err := alice.Stat(ctx, key)
+		if err != nil || !link.Symlink {
+			t.Fatalf("staged link published as %+v, %v", link, err)
+		}
+		if err := alice.CommitDelete(ctx, key, link.Revision); err != nil {
+			t.Fatal(err)
+		}
+	})
 	const nested = "résumé/notes.txt"
 	if err := alice.CommitWrite(ctx, nested, "", "nested", false, strings.NewReader("nested")); err != nil {
 		t.Fatal(err)

@@ -13,7 +13,6 @@ import (
 
 	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/config"
-	"github.com/devchux/freesync/internal/database"
 	"github.com/devchux/freesync/internal/drive"
 	"github.com/devchux/freesync/internal/managed"
 	"github.com/devchux/freesync/internal/service"
@@ -222,6 +221,7 @@ func runDriveMount(args []string) error {
 	cfg.bind(flags, "")
 	writable := flags.Bool("write", false, "enable queued writes where supported")
 	fallback := flags.Int64("cloudinary-fallback-bytes", 0, "maximum bytes for Cloudinary full-download fallback")
+	spoolLimit := flags.Int64("write-spool-bytes", 8<<30, "direct mount write spool budget in bytes (0 disables the limit)")
 	diskCache := flags.Bool("disk-cache", true, "persist revisioned file data and mount metadata")
 	flags.DurationVar(&caches.DataTTL, "data-ttl", 30*time.Second, "file data cache lifetime")
 	flags.DurationVar(&caches.MetadataTTL, "metadata-ttl", 5*time.Second, "directory listing and file metadata cache lifetime")
@@ -231,8 +231,11 @@ func runDriveMount(args []string) error {
 		}
 		return err
 	}
-	if flags.NArg() != 0 || *fallback < 0 || caches.DataTTL < 0 || caches.MetadataTTL < 0 {
-		return errors.New("mount requires non-negative cache durations and fallback bytes and no positional arguments")
+	if *fallback < 0 || *spoolLimit < 0 || caches.DataTTL < 0 || caches.MetadataTTL < 0 {
+		return errors.New("mount requires non-negative cache durations and byte limits")
+	}
+	if flags.NArg() != 0 {
+		return errors.New("drive mount takes no positional arguments")
 	}
 	path, err := config.SettingsPath()
 	if err != nil {
@@ -244,7 +247,6 @@ func runDriveMount(args []string) error {
 	}
 	var remote drive.MountStorage
 	var spool string
-	var sqliteQueue string
 	switch cfg.Backend {
 	case "direct":
 		provider, err := config.LoadStorageSettings(filepath.Join(configDir, "storage.json"))
@@ -281,23 +283,26 @@ func runDriveMount(args []string) error {
 		}
 		remote = client
 		spool = config.ManagedQueuePath(configDir, cfg.Server, cfg.Drive, accountID)
-		sqliteQueue = filepath.Join(spool, "queue.sqlite")
 		caches.DiskPath = filepath.Join(spool, "read-cache.sqlite")
 	default:
 		return fmt.Errorf("unknown drive backend %q", cfg.Backend)
 	}
 	var writes *drive.WriteConfig
 	if *writable && cfg.Backend == "managed" {
+		held, err := drive.HasDeferredSession(spool)
+		if err != nil {
+			return err
+		}
+		if held {
+			return fmt.Errorf("this drive has a held sync session with staged data at %s", spool)
+		}
 		writes = &drive.WriteConfig{}
 	} else if *writable {
 		db, err := config.MountDatabaseConfig(path)
 		if err != nil {
 			return err
 		}
-		if db.Type == database.SQLite && db.Address == "" {
-			db.Address = sqliteQueue
-		}
-		writes = &drive.WriteConfig{SpoolDir: spool, Database: db}
+		writes = &drive.WriteConfig{SpoolDir: spool, Database: db, SpoolLimit: *spoolLimit}
 	}
 	if !*diskCache {
 		caches.DiskPath = ""

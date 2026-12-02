@@ -3,12 +3,16 @@ package drive
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -18,8 +22,10 @@ import (
 
 // WriteConfig selects a metadata database and a directory for local file data.
 type WriteConfig struct {
-	SpoolDir string
-	Database database.Config
+	SpoolDir   string
+	Database   database.Config
+	SpoolLimit int64
+	Deferred   *DeferredRun
 }
 
 const journalTimeout = 10 * time.Second
@@ -79,7 +85,7 @@ func (q *writeQueue) openSpool(config database.Config) error {
 		if err != nil {
 			return err
 		}
-		q.jobs[job.ID] = job
+		q.setJob(job)
 	}
 	return q.importLegacy(ctx)
 }
@@ -127,6 +133,10 @@ func decodeJob(record service.WriteRecord) (writeJob, error) {
 	if job.Body != "" && (filepath.Base(job.Body) != job.Body || !strings.HasPrefix(job.Body, "upload-")) {
 		return job, errors.New("write queue contains an invalid staged file name")
 	}
+	if job.RemoveDirectory && (job.Directory || !ValidDeferredProject(job.Key) || job.Body != "" ||
+		job.Source != "" || job.Revision == "*" || job.Delta != nil || job.CopyMove || job.Size != 0) {
+		return job, errors.New("write queue contains an invalid deferred directory removal")
+	}
 	if job.Directory && (!fs.ValidPath(job.Key) || job.Key == "." || job.Body != "" ||
 		job.Source != "" || job.Revision != "" || job.Delta != nil || job.Size != 0) {
 		return job, errors.New("write queue contains an invalid directory operation")
@@ -136,7 +146,7 @@ func decodeJob(record service.WriteRecord) (writeJob, error) {
 		job.SourceRevision == "*" || job.Revision == "*" || !fs.ValidPath(job.Key) || job.Key == ".") {
 		return job, errors.New("write queue contains an invalid server-side move")
 	}
-	if len(job.Tree) > 0 && (strings.HasPrefix(job.Source, job.Key+"/") || strings.HasPrefix(job.Key, job.Source+"/")) {
+	if len(job.Tree) > 0 && pathsNested(job.Source, job.Key) {
 		return job, errors.New("invalid directory move paths")
 	}
 	if job.TreeProgress < 0 || job.TreeProgress > 2*len(job.Tree) || len(job.Tree) > 0 && !job.CopyMove {
@@ -183,7 +193,7 @@ func (q *writeQueue) importLegacy(ctx context.Context) error {
 		if err := q.journal.Save(ctx, record); err != nil {
 			return err
 		}
-		q.jobs[job.ID] = job
+		q.setJob(job)
 	}
 	return q.writeMarker(marker, "1")
 }
@@ -198,7 +208,7 @@ func (q *writeQueue) record(job writeJob) error {
 	}); err != nil {
 		return err
 	}
-	q.jobs[job.ID] = job
+	q.setJob(job)
 	if !job.Attempted {
 		q.report(job, "pending")
 	}
@@ -226,4 +236,125 @@ func (q *writeQueue) close() {
 	if q.lock != nil {
 		q.lock.Close()
 	}
+}
+
+func (q *writeQueue) snapshot(key, revision string, file *os.File) (writeJob, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return writeJob{}, err
+	}
+	return q.stage(key, revision, info, nil, func(body *os.File) error {
+		_, err := io.Copy(body, io.NewSectionReader(file, 0, info.Size()))
+		return err
+	})
+}
+
+func (q *writeQueue) stage(key, revision string, info fs.FileInfo, delta *writeDelta, write func(*os.File) error) (writeJob, error) {
+	body, err := os.CreateTemp(q.dir, "upload-*")
+	if err != nil {
+		return writeJob{}, err
+	}
+	err = q.withSpoolSize(body, info.Size(), func() error { return write(body) })
+	var checksum string
+	if err == nil {
+		checksum, err = stagedChecksum(body, info.Size())
+	}
+	if err := q.seal(body, err); err != nil {
+		return writeJob{}, err
+	}
+	return writeJob{ID: rand.Text(), Key: key, Revision: revision, Body: filepath.Base(body.Name()),
+		Size: info.Size(), Modified: info.ModTime(), Delta: delta, Checksum: checksum}, nil
+}
+
+func stagedChecksum(body *os.File, size int64) (string, error) {
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.NewSectionReader(body, 0, size))
+	if err != nil {
+		return "", err
+	}
+	if n != size {
+		return "", io.ErrUnexpectedEOF
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// seal makes a staged file durable before its name goes into the journal.
+func (q *writeQueue) seal(body *os.File, err error) error {
+	if err == nil {
+		err = body.Sync()
+	}
+	err = errors.Join(err, body.Close())
+	if err == nil {
+		err = q.syncDirectory()
+	}
+	if err != nil {
+		q.removeSpoolFile(body.Name())
+	}
+	return err
+}
+
+func (q *writeQueue) syncDirectory() error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(q.dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
+// movePending handles an editor's temporary file before its first upload.
+
+func (q *writeQueue) save(key, revision, previous string, file *os.File) (string, error) {
+	return q.saveSnapshot(key, previous, func() (writeJob, error) {
+		return q.snapshot(key, revision, file)
+	})
+}
+
+func (q *writeQueue) saveSnapshot(key, previous string, snapshot func() (writeJob, error)) (string, error) {
+	q.mu.Lock()
+	_, _, err := q.editSnapshot(key, previous)
+	q.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+
+	// The edit holds its path in the queue. Materializing a snapshot may
+	// download unchanged ranges, so leave other paths free during that I/O.
+	newJob, err := snapshot()
+	if err != nil {
+		return "", err
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	job, exists, err := q.editSnapshot(key, previous)
+	if err != nil {
+		return "", fmt.Errorf("local upload retained at %s: %w", filepath.Join(q.dir, newJob.Body), err)
+	}
+	if exists {
+		newJob.ID = job.ID
+		newJob.Source, newJob.SourceRevision = job.Source, job.SourceRevision
+	}
+	if err := q.record(newJob); err != nil {
+		return "", fmt.Errorf("local upload retained at %s: %w", filepath.Join(q.dir, newJob.Body), err)
+	}
+	if exists {
+		q.removeBody(job)
+	}
+	return newJob.ID, nil
+}
+
+// editSnapshot validates the writer reservation and the snapshot it observed.
+// The caller holds q.mu.
+func (q *writeQueue) editSnapshot(key, previous string) (writeJob, bool, error) {
+	if q.journalErr != nil {
+		return writeJob{}, false, q.journalErr
+	}
+	job, exists := q.active(key)
+	if !q.held[key] || (exists && (job.ID != previous || job.Attempted || (job.Source != "" && q.deferred == nil))) ||
+		(!exists && previous != "") {
+		return writeJob{}, false, errWritePending
+	}
+	return job, exists, nil
 }

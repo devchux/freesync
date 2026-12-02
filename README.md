@@ -144,6 +144,10 @@ In the terminal running the mount, type `refresh` and press Enter to clear both 
 
 On writable mounts, the terminal reports uploads as pending, uploading, committed, conflicted, or pending retry. A committed message means the provider operation completed and FreeSync recorded completion. If an upload conflicts, the terminal also prints where the staged copy was retained.
 
+Type `status` in the mount terminal to see open writers, queued and blocked writes, and cumulative remote directory request timings. On a writable mount, type `wait-sync` after your application finishes to wait until the mount reports `synced` or `needs attention`. Wait for writable handles to close before expecting `synced`. The result describes this mount at the time it was checked.
+
+Direct writable CLI mounts default to an 8 GiB write spool budget. Set `--write-spool-bytes` to change it, or pass `0` to disable the budget. The budget covers logical file payload bytes in open drafts, queued uploads, retained edits, and move scratch files. The database and read cache have separate storage usage. Writes that cannot reserve space fail with a disk-full error. Confirmed uploads free their staged data, while conflicts and retained edits continue to count until removed and the drive is remounted.
+
 Managed mounts negotiate chunks for full-file uploads over 2 MiB when the server supports it. A replacement can reuse chunks from the current revision of the destination file. The mount reports bytes sent and total payload bytes at roughly 10% intervals. For a negotiated upload, those counts cover the missing chunks. Wait for `committed` to confirm the new revision is published.
 
 ## Self-host a managed drive

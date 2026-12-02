@@ -171,3 +171,33 @@ func (s *Storage) RenameDirectory(ctx context.Context, source, destination strin
 	}
 	return storage.ErrNativeMoveUnsupported
 }
+
+// DirectoryRevision reads the explicit marker revision, if the directory has one.
+func (s *Storage) DirectoryRevision(ctx context.Context, key string) (string, error) {
+	info, err := s.Stat(ctx, key+"/")
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return info.Revision, err
+}
+
+// RemoveDirectoryRevision removes an empty directory without replacing a
+// marker created or changed since the mount observed it.
+func (s *Storage) RemoveDirectoryRevision(ctx context.Context, key, revision string) error {
+	marker := key + "/"
+	objects, err := s.List(ctx, marker)
+	if err != nil || len(objects) == 0 {
+		return err
+	}
+	if len(objects) != 1 || objects[0].Key != marker || objects[0].Size != 0 || revision == "" {
+		return storage.ErrFileChanged
+	}
+	if err := s.CommitDelete(ctx, marker, revision); err != nil {
+		return err
+	}
+	objects, err = s.List(ctx, marker)
+	if err == nil && len(objects) != 0 {
+		return storage.ErrFileChanged
+	}
+	return err
+}

@@ -1,6 +1,5 @@
-import { FolderOpen, HardDrive, Unplug, X } from "lucide-react";
+import { Copy, Ellipsis, FolderOpen, HardDrive, Unplug, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Copy, Ellipsis } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { flushSync } from "react-dom";

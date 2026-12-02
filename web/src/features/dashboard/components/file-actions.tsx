@@ -1,3 +1,4 @@
+import { useModalDialog } from "../hooks/modal-dialog";
 import { Download, Ellipsis, Eye, Info, SquareCheck, Trash2, X } from "lucide-react";
 import { flushSync } from "react-dom";
 import { useEffect, useId, useRef, useState } from "react";
@@ -14,12 +15,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
-import { api } from "@/lib/axios";
-import { DIRECT_API } from "@/utils/constants";
+import { createFileTransfer } from "../api/files";
 import { apiErrorMessage } from "@/utils/errors";
-import { formatFileSize, mediaPreviewType, type FileEntry } from "@/features/dashboard/lib/files";
+import { formatFileSize, mediaPreviewType, type Selection } from "@/features/dashboard/lib/files";
 
-export type Selection = { entry: FileEntry; path: string };
 export type FileAction = Selection & { kind: "preview" | "download" | "delete" | "select" | "info" };
 
 export function FileActions({ entry, path, onAction, canTransfer = true, canPreview = canTransfer, canDelete = true }: Selection & {
@@ -66,17 +65,6 @@ export function FileActions({ entry, path, onAction, canTransfer = true, canPrev
       )}
     </Popover>
   );
-}
-
-export function deleteConnectionItem(target: Selection, connectionId: string, passphrase?: string) {
-  return api.delete(`${DIRECT_API}/files`, {
-    data: {
-      connectionId,
-      passphrase: passphrase ?? "",
-      path: target.path,
-      directory: target.entry.directory,
-    },
-  });
 }
 
 export function DeleteItemsDialog<T extends Selection>({ items, removeItem, onClose, onDeleted, recursive = true }: {
@@ -152,23 +140,16 @@ export function FileActionDialog({ action, connectionId, passphrase, onClose }: 
   onClose: () => void;
 }) {
   const titleId = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
   const [pending, setPending] = useState(true);
   const [error, setError] = useState("");
   const [url, setUrl] = useState("");
   const { entry, kind, path } = action;
 
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, [kind]);
+  const dialog = useModalDialog(kind);
 
   useEffect(() => {
     const controller = new AbortController();
-    api.post<{ url: string }>(`${DIRECT_API}/files/transfer`, {
-      connectionId, passphrase: passphrase ?? "", path, directory: entry.directory, preview: kind === "preview",
-    }, { signal: controller.signal })
+    createFileTransfer({ entry, path }, connectionId, passphrase, kind === "preview", controller.signal)
       .then(({ data }) => setUrl(data.url))
       .catch((cause) => {
         if (!controller.signal.aborted) setError(apiErrorMessage(cause, "Couldn’t open the item."));

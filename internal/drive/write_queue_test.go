@@ -251,6 +251,10 @@ func TestJournalFailureKeepsStagedBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer queue.close()
+	if _, _, err := queue.beginEdit("file"); err != nil {
+		t.Fatal(err)
+	}
+	defer queue.endEdit("file")
 	if err := queue.journal.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +443,7 @@ func TestWriteQueueResumesServerSideMoveAfterCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = queue.moveByCopy(ctx, writeJob{Key: "destination", Source: "source", SourceRevision: "base"}, nil)
+	err = queue.moveByCopy(ctx, writeJob{Key: "destination", Source: "source", SourceRevision: "base"})
 	job, ok := queue.pending("source")
 	queue.close()
 	if !errors.Is(err, offline) || !ok || !job.Copied {
@@ -488,7 +492,7 @@ func TestWriteQueueResumesDirectoryMoveAfterCopyingTree(t *testing.T) {
 		{Source: "source/", Destination: "destination/", Revision: "marker"},
 		{Source: "source/nested/file.txt", Destination: "destination/nested/file.txt", Revision: "base"},
 	}
-	err = queue.moveByCopy(ctx, writeJob{Key: "destination", Source: "source", Tree: tree}, nil)
+	err = queue.moveByCopy(ctx, writeJob{Key: "destination", Source: "source", Tree: tree})
 	job, ok := queue.pending("source/nested/file.txt")
 	queue.close()
 	if !errors.Is(err, offline) || !ok || job.TreeProgress != len(tree) || len(remote.files) != 4 {
@@ -581,7 +585,7 @@ func TestWriteQueueStagesDirectoryMoveWithoutServerCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	item := storage.MoveObject{Source: "source/nested/file.txt", Destination: "destination/nested/file.txt", Revision: "base"}
-	err = queue.moveByCopy(t.Context(), writeJob{Key: "destination", Source: "source", Tree: []storage.MoveObject{item}}, nil)
+	err = queue.moveByCopy(t.Context(), writeJob{Key: "destination", Source: "source", Tree: []storage.MoveObject{item}})
 	job, ok := queue.pending(item.Source)
 	queue.close()
 	if !errors.Is(err, offline) || !ok || job.TreeProgress != 1 || len(remote.files) != 2 {

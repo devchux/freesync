@@ -1,27 +1,18 @@
+import { useModalDialog } from "../hooks/modal-dialog";
 import { Info, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { fileExtension, formatFileSize, type FileEntry } from "@/features/dashboard/lib/files";
+import { itemKind, formatFileSize, type FileEntry } from "@/features/dashboard/lib/files";
 
 export type ItemDetails = { entry: FileEntry; path: string; storage?: string };
 
-export function itemKind(entry: FileEntry) {
-  const extension = fileExtension(entry.name);
-  return entry.directory ? "Folder" : extension ? `${extension.toUpperCase()} file` : "File";
-}
-
-export function itemDate(value?: string) {
+function itemDate(value?: string) {
   return value && !value.startsWith("0001-") ? new Date(value).toLocaleString() : "Unavailable";
 }
 
 export function FileInfoDialog({ entry, path, storage, onClose }: ItemDetails & { onClose: () => void }) {
   const title = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
+  const dialog = useModalDialog();
 
   const details = [
     ["Kind", itemKind(entry)],

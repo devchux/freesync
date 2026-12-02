@@ -43,8 +43,10 @@ func (f *filesystem) mutateDirectory(name string, create bool) (status int) {
 	if key == "." || !fs.ValidPath(key) || !visibleName(path.Base(name)) {
 		return -fuse.EINVAL
 	}
-	f.mutations.Lock()
-	defer f.mutations.Unlock()
+	defer f.reservePaths(name)()
+	if err := f.deferredMutation(name); err != nil {
+		return fileStatus(err)
+	}
 	defer func() {
 		if !create && status == 0 {
 			f.moveMountAttributes(name, "")
@@ -72,9 +74,20 @@ func (f *filesystem) mutateDirectory(name string, create bool) (status int) {
 			return -fuse.EBUSY
 		}
 		if f.cloud != nil {
-			return f.directoryResult(writer.MakeDirectory(ctx, key))
+			err := writer.MakeDirectory(ctx, key)
+			job := writeJob{Key: key, Directory: true}
+			if err == nil {
+				entry := job.entry()
+				f.changeWriteCatalog(job, &entry, true)
+			} else {
+				f.cloudWriteError(key, err)
+			}
+			return fileStatus(err)
 		}
 		return fileStatus(f.queue.enqueue(writeJob{Key: key, Directory: true, Modified: time.Now()}))
+	}
+	if f.deferProject != "" {
+		return f.removeDeferredDirectory(ctx, name, key)
 	}
 	entry, err := f.lookupFresh(ctx, name)
 	if err != nil {
@@ -91,8 +104,11 @@ func (f *filesystem) mutateDirectory(name string, create bool) (status int) {
 
 func (f *filesystem) renameDirectory(ctx context.Context, from, to string) int {
 	source, dest := strings.TrimPrefix(from, "/"), strings.TrimPrefix(to, "/")
-	if !fs.ValidPath(dest) || dest == "." || strings.HasPrefix(dest, source+"/") || strings.HasPrefix(source, dest+"/") {
+	if !fs.ValidPath(dest) || dest == "." || pathsNested(source, dest) {
 		return -fuse.EINVAL
+	}
+	if f.deferProject != "" {
+		return f.renameDeferredDirectory(ctx, to, source, dest)
 	}
 	if f.directoryBusy(source) || f.directoryBusy(dest) {
 		return -fuse.EBUSY
@@ -123,7 +139,7 @@ func (f *filesystem) renameDirectory(ctx context.Context, from, to string) int {
 	if err != nil {
 		return fileStatus(err)
 	}
-	return f.directoryResult(f.moveByCopy(ctx, writeJob{Key: dest, Source: source, Tree: plan}))
+	return f.directoryResult(f.queue.moveByCopy(ctx, writeJob{Key: dest, Source: source, Tree: plan}))
 }
 
 func (f *filesystem) directoryResult(err error) int {
@@ -141,7 +157,7 @@ func (f *filesystem) directoryBusy(key string) bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for name := range f.writers {
-			if name == key || strings.HasPrefix(name, key+"/") {
+			if pathWithin(name, key) {
 				return true
 			}
 		}

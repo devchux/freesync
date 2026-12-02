@@ -43,9 +43,7 @@ func (s *Server) moveFile(r *http.Request, drive, source string) error {
 	if to.Revision != revision {
 		return storage.ErrFileChanged
 	}
-	if _, err := q.ManagedPathCollision(ctx, drive, destination+"/", destination); err == nil {
-		return storage.ErrFileChanged
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	if err := checkFilePathCollision(ctx, q, drive, destination); err != nil {
 		return err
 	}
 	if parent := path.Dir(destination); parent != "." {

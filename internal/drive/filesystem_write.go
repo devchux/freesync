@@ -46,12 +46,14 @@ func (f *filesystem) openWritable(name string, flags int, create bool) (int, uin
 	if !f.writable() {
 		return -fuse.EROFS, 0
 	}
-	f.mutations.Lock()
-	defer f.mutations.Unlock()
+	defer f.reservePaths(name)()
 	return f.beginEdit(name, flags, create)
 }
 
 func (f *filesystem) beginEdit(name string, flags int, create bool) (int, uint64) {
+	if err := f.deferredMutation(name); err != nil {
+		return fileStatus(err), 0
+	}
 	key := strings.TrimPrefix(name, "/")
 	if key == "" || !visibleName(path.Base(name)) {
 		return -fuse.EINVAL, 0
@@ -80,13 +82,21 @@ func (f *filesystem) beginEdit(name string, flags int, create bool) (int, uint64
 		if create && flags&fuse.O_EXCL != 0 {
 			return -fuse.EEXIST, 0
 		}
+		if job.Symlink {
+			return -fuse.ELOOP, 0
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	info := storage.FileInfo{Object: storage.Object{Key: key}}
 	var missing bool
 	if previous != nil {
-		info = storage.FileInfo{Object: job.object(), Revision: job.Revision}
+		info = job.fileInfo()
+	} else if job.ID != "" {
+		if !create {
+			return -fuse.ENOENT, 0
+		}
+		info.Revision, missing = job.Revision, true
 	} else {
 		info, missing, err = f.editInfo(ctx, name, key, create, flags)
 		if err != nil {
@@ -103,25 +113,26 @@ func (f *filesystem) beginEdit(name string, flags int, create bool) (int, uint64
 		return fileStatus(err), 0
 	}
 	var delta *writeDelta
-	if previous != nil && job.Delta != nil && !truncate {
-		delta = job.Delta.clone()
-		err = delta.copyTo(file, previous, job.Size)
-	} else if !missing && !truncate {
-		switch {
-		case previous != nil:
-			_, err = io.Copy(file, previous)
-		default:
-			if info.Size > 0 && enableSparse(file) == nil {
+	if !missing && !truncate {
+		err = f.queue.withSpoolSize(file, info.Size, func() error {
+			switch {
+			case previous != nil && job.Delta != nil:
+				delta = job.Delta.clone()
+				return delta.copyTo(file, previous, job.Size)
+			case previous != nil:
+				_, err := io.Copy(file, previous)
+				return err
+			case f.deferProject == "" && info.Size > 0 && enableSparse(file) == nil:
 				delta = &writeDelta{Preserved: info.Size}
-				err = file.Truncate(info.Size)
-			} else {
-				err = f.download(ctx, info, file)
+				return file.Truncate(info.Size)
+			default:
+				return f.download(ctx, info, file)
 			}
-		}
+		})
 	}
 	if err != nil {
 		file.Close()
-		os.Remove(file.Name())
+		f.queue.removeSpoolFile(file.Name())
 		return fileStatus(err), 0
 	}
 	opened = true
@@ -195,7 +206,7 @@ func (f *filesystem) handle(id uint64) *openFile {
 	return f.open[id]
 }
 
-func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) int {
+func (f *filesystem) Write(name string, data []byte, offset int64, handle uint64) int {
 	if !f.writable() {
 		return -fuse.EROFS
 	}
@@ -205,8 +216,7 @@ func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) i
 		defer file.cloud.mu.Unlock()
 		return f.writeCloud(file.cloud, data, offset)
 	}
-	f.mutations.Lock()
-	defer f.mutations.Unlock()
+	defer f.reserveHandle(name, handle)()
 	file = f.handle(handle)
 	if file == nil || file.edit == nil {
 		return -fuse.EBADF
@@ -245,9 +255,16 @@ func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) i
 			return -fuse.ENOSPC
 		}
 	}
-	n, err := file.local.WriteAt(data, offset)
+	var n int
+	err := f.queue.withSpoolSize(file.local, offset+int64(len(data)), func() error {
+		var err error
+		n, err = file.local.WriteAt(data, offset)
+		return err
+	})
 	if err != nil {
-		file.edit.writeErr = err
+		if !errors.Is(err, errSpoolFull) {
+			file.edit.writeErr = err
+		}
 		return fileStatus(err)
 	}
 	if n != 0 {
@@ -259,7 +276,7 @@ func (f *filesystem) Write(_ string, data []byte, offset int64, handle uint64) i
 	return n
 }
 
-func (f *filesystem) Flush(_ string, handle uint64) int {
+func (f *filesystem) Flush(name string, handle uint64) int {
 	if file := f.handle(handle); file != nil && file.cloud != nil {
 		if !file.cloudWriter {
 			return 0
@@ -268,8 +285,7 @@ func (f *filesystem) Flush(_ string, handle uint64) int {
 		defer file.cloud.mu.Unlock()
 		return fileStatus(f.publishCloud(file.cloud))
 	}
-	f.mutations.Lock()
-	defer f.mutations.Unlock()
+	defer f.reserveHandle(name, handle)()
 	return fileStatus(f.flush(f.handle(handle)))
 }
 
@@ -327,9 +343,6 @@ func (f *filesystem) release(handle uint64) int {
 	}
 	f.mu.Lock()
 	delete(f.open, handle)
-	if file.edit != nil {
-		delete(f.writers, file.info.Key)
-	}
 	f.mu.Unlock()
 	if file.local != nil && !closed {
 		err = errors.Join(err, file.local.Close())
@@ -337,13 +350,22 @@ func (f *filesystem) release(handle uint64) int {
 	if file.edit != nil {
 		f.queue.endEdit(file.info.Key)
 		if err == nil && !handedOff {
-			err = os.Remove(file.local.Name())
+			err = f.queue.removeSpoolFile(file.local.Name())
 		} else if err != nil {
 			if retained == "" {
 				retained = file.local.Name()
 			}
 			log.Printf("FreeSync could not queue %q. Local edit retained at %s", file.info.Key, retained)
 		}
+	}
+	if file.edit != nil {
+		f.mu.Lock()
+		if err != nil || handedOff || file.edit.snapshot != "" {
+			f.recordWriteResult(file.info.Key, err)
+		}
+		delete(f.writers, file.info.Key)
+		f.writerEpoch++
+		f.mu.Unlock()
 	}
 	return fileStatus(err)
 }
@@ -358,8 +380,7 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 	if file := f.handle(handle); f.cloud != nil || (file != nil && file.cloud != nil) {
 		return f.truncateCloudHandle(name, size, handle)
 	}
-	f.mutations.Lock()
-	defer f.mutations.Unlock()
+	defer f.reserveHandle(name, handle)()
 	file := f.handle(handle)
 	temporary := file == nil
 	if temporary {
@@ -382,13 +403,13 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 	if file.edit.writeErr != nil {
 		return fileStatus(file.edit.writeErr)
 	}
-	err := file.local.Truncate(size)
+	err := f.queue.withSpoolSize(file.local, size, func() error { return file.local.Truncate(size) })
 	if err == nil {
 		if file.delta != nil {
 			file.delta.truncate(size)
 		}
 		file.edit.dirty = true
-	} else {
+	} else if !errors.Is(err, errSpoolFull) {
 		file.edit.writeErr = err
 	}
 	if temporary {
@@ -460,7 +481,7 @@ func (q *writeQueue) takeDraft(file *openFile, retained *string, closed *bool) (
 	id := rand.Text()
 	body := "upload-" + id
 	name := filepath.Join(q.dir, body)
-	if err := os.Rename(file.local.Name(), name); err != nil {
+	if err := q.renameSpoolFile(file.local.Name(), name); err != nil {
 		// A reader may still have the draft open on platforms that prevent
 		// renaming open files. Fall back to an independent snapshot.
 		draft, openErr := os.Open(file.local.Name())

@@ -68,6 +68,15 @@ func (d *dashboardStorage) mountAuthorized(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "This account has read-only access", http.StatusForbidden)
 			return
 		}
+		held, err := drive.HasDeferredSession(spool)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if held {
+			http.Error(w, "This drive has a held sync session. Resume it before mounting for writes.", http.StatusConflict)
+			return
+		}
 		writes = &drive.WriteConfig{}
 	}
 	if ctx.Err() != nil || mountCtx.Err() != nil {

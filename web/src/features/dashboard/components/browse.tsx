@@ -6,15 +6,16 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { StatusMessage } from "@/components/ui/status";
-import { api } from "@/lib/axios";
-import { DIRECT_API, QUERY_KEYS } from "@/utils/constants";
+import { browseConnection, deleteConnectionItem } from "../api/files";
+import { QUERY_KEYS } from "@/utils/constants";
 import { apiErrorMessage } from "@/utils/errors";
-import { folderSearch, sortFileEntries, type FileEntry } from "@/features/dashboard/lib/files";
+import { folderSearch, sortFileEntries, type FileEntry, type Selection } from "@/features/dashboard/lib/files";
 import type { SavedConnection } from "../types";
 import { FileInfoDialog } from "./file-info";
-import { deleteConnectionItem, DeleteItemsDialog, FileActionDialog, type Selection } from "./file-actions";
+import { DeleteItemsDialog, FileActionDialog } from "./file-actions";
 import { AddStorageItems } from "./add-storage-items";
-import { FileListing, FileViewToggle, useFileView } from "./file-listing";
+import { useFileView } from "../hooks/file-view";
+import { FileListing, FileViewToggle } from "./file-listing";
 
 export function BrowseConnection({
   connection,
@@ -50,18 +51,7 @@ function BrowseFolder({ connection, folder, passphrase, setPassphrase }: {
   const locked = connection.provider === "sftp" && passphrase === undefined;
   const listing = useQuery({
     queryKey,
-    queryFn: async ({ signal }) =>
-      (
-        await api.post<FileEntry[]>(
-          `${DIRECT_API}/browse`,
-          {
-            connectionId: connection.id,
-            folder,
-            passphrase: passphrase ?? "",
-          },
-          { signal },
-        )
-      ).data,
+    queryFn: ({ signal }) => browseConnection(connection.id, folder, passphrase, signal),
     enabled: !locked,
     retry: false,
     gcTime: 0,

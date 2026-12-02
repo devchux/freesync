@@ -49,11 +49,23 @@ func mountDirectory() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, readErr := folder.Readdirnames(1)
-	folder.Close()
-	if readErr != io.EOF {
-		if readErr != nil {
-			return "", readErr
+	defer folder.Close()
+	for {
+		names, err := folder.Readdirnames(1)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if runtime.GOOS == "darwin" && names[0] == ".DS_Store" {
+			info, err := os.Lstat(filepath.Join(location, names[0]))
+			if err != nil {
+				return "", err
+			}
+			if info.Mode().IsRegular() {
+				continue
+			}
 		}
 		return "", fmt.Errorf("mount location %q must be empty", location)
 	}

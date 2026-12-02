@@ -46,11 +46,25 @@ func (s *Server) mutateDirectory(r *http.Request, drive, key string) error {
 		now := time.Now().UnixNano()
 		return q.InsertManagedFile(ctx, drive, marker, revision, 0, now, now)
 	case http.MethodDelete:
+		revision, conditional := r.URL.Query()["revision"]
 		if len(children) == 0 {
+			if conditional {
+				return nil
+			}
 			return sql.ErrNoRows
 		}
 		if len(children) != 1 || children[0].Path != marker {
 			return storage.ErrDirectoryNotEmpty
+		}
+		if conditional {
+			if revision[0] == "" || children[0].Revision != revision[0] {
+				return storage.ErrFileChanged
+			}
+			err := q.ReplaceManagedRevision(ctx, drive, marker, revision[0], "", 0, 0)
+			if errors.Is(err, sql.ErrNoRows) {
+				return storage.ErrFileChanged
+			}
+			return err
 		}
 		return q.DeleteManagedFile(ctx, drive, marker)
 	case http.MethodPost:

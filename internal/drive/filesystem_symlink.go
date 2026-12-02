@@ -26,8 +26,10 @@ func (f *filesystem) Symlink(target, name string) int {
 	if !storage.ValidSymlinkTarget(target) || name == "/" || !visibleName(path.Base(name)) {
 		return -fuse.EINVAL
 	}
-	f.mutations.Lock()
-	defer f.mutations.Unlock()
+	defer f.reservePaths(name)()
+	if err := f.deferredMutation(name); err != nil {
+		return fileStatus(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -38,7 +40,11 @@ func (f *filesystem) Symlink(target, name string) int {
 	if !parent.Directory {
 		return -fuse.ENOTDIR
 	}
-	if _, err := f.lookupFresh(ctx, name); err == nil {
+	lookup := f.lookupFresh
+	if f.deferProject != "" {
+		lookup = f.lookup
+	}
+	if _, err := lookup(ctx, name); err == nil {
 		return -fuse.EEXIST
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fileStatus(err)
@@ -58,7 +64,10 @@ func (f *filesystem) Symlink(target, name string) int {
 	if err != nil {
 		return fileStatus(err)
 	}
-	_, err = body.WriteString(target)
+	err = f.queue.withSpoolSize(body, int64(len(target)), func() error {
+		_, err := body.WriteString(target)
+		return err
+	})
 	var checksum string
 	if err == nil {
 		checksum, err = stagedChecksum(body, int64(len(target)))

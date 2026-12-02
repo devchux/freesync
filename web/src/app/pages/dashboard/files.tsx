@@ -6,14 +6,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusMessage } from "@/components/ui/status";
 import { loadManagedInventory, managedItem } from "@/features/dashboard/api/drives";
-import { FileInfoDialog, itemKind, type ItemDetails } from "@/features/dashboard/components/file-info";
-import { deleteConnectionItem, DeleteItemsDialog, FileActionDialog } from "@/features/dashboard/components/file-actions";
-import { FileListing, FileViewToggle, useFileView } from "@/features/dashboard/components/file-listing";
+import { FileInfoDialog, type ItemDetails } from "@/features/dashboard/components/file-info";
+import { deleteConnectionItem } from "@/features/dashboard/api/files";
+import { DeleteItemsDialog, FileActionDialog } from "@/features/dashboard/components/file-actions";
+import { useFileView } from "@/features/dashboard/hooks/file-view";
+import { FileListing, FileViewToggle } from "@/features/dashboard/components/file-listing";
 import { driveURL, storageFilesURL } from "@/utils/urls";
 import { api } from "@/lib/axios";
 import { DIRECT_API } from "@/utils/constants";
 import type { SavedConnection } from "@/features/dashboard/types";
-import { folderSearch, type FileEntry } from "@/features/dashboard/lib/files";
+import { folderSearch, itemKind, type FileEntry } from "@/features/dashboard/lib/files";
 
 type InventoryEntry = Omit<FileEntry, "name"> & { path: string };
 function inventoryItem({ path, ...entry }: InventoryEntry, storage: string): InventoryItem {

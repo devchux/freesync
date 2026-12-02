@@ -70,21 +70,45 @@ func (j *WriteJournal) List(ctx context.Context) ([]WriteRecord, error) {
 }
 
 func (j *WriteJournal) Save(ctx context.Context, record WriteRecord) error {
+	return j.save(ctx, j.db, record)
+}
+
+// SaveBatch commits dependent path updates as one journal transaction.
+func (j *WriteJournal) SaveBatch(ctx context.Context, records []WriteRecord, removeIDs []string) error {
+	tx, err := j.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, record := range records {
+		if err := j.save(ctx, tx, record); err != nil {
+			return err
+		}
+	}
+	for _, id := range removeIDs {
+		if err := j.delete(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (j *WriteJournal) save(ctx context.Context, db dbsql.DBTX, record WriteRecord) error {
 	switch j.dialect {
 	case database.PostgreSQL:
-		return pgsql.New(j.db).SaveWriteJob(ctx, pgsql.SaveWriteJobParams{
+		return pgsql.New(db).SaveWriteJob(ctx, pgsql.SaveWriteJobParams{
 			QueueID: j.queueID,
 			JobID:   record.ID,
 			Payload: record.Payload,
 		})
 	case database.MySQL:
-		return mysqlsql.New(j.db).SaveWriteJob(ctx, mysqlsql.SaveWriteJobParams{
+		return mysqlsql.New(db).SaveWriteJob(ctx, mysqlsql.SaveWriteJobParams{
 			QueueID: j.queueID,
 			JobID:   record.ID,
 			Payload: []byte(record.Payload),
 		})
 	default:
-		return dbsql.New(j.db).SaveWriteJob(ctx, dbsql.SaveWriteJobParams{
+		return dbsql.New(db).SaveWriteJob(ctx, dbsql.SaveWriteJobParams{
 			QueueID: j.queueID,
 			JobID:   record.ID,
 			Payload: record.Payload,
@@ -93,19 +117,23 @@ func (j *WriteJournal) Save(ctx context.Context, record WriteRecord) error {
 }
 
 func (j *WriteJournal) Delete(ctx context.Context, id string) error {
+	return j.delete(ctx, j.db, id)
+}
+
+func (j *WriteJournal) delete(ctx context.Context, db dbsql.DBTX, id string) error {
 	switch j.dialect {
 	case database.PostgreSQL:
-		return pgsql.New(j.db).DeleteWriteJob(ctx, pgsql.DeleteWriteJobParams{
+		return pgsql.New(db).DeleteWriteJob(ctx, pgsql.DeleteWriteJobParams{
 			QueueID: j.queueID,
 			JobID:   id,
 		})
 	case database.MySQL:
-		return mysqlsql.New(j.db).DeleteWriteJob(ctx, mysqlsql.DeleteWriteJobParams{
+		return mysqlsql.New(db).DeleteWriteJob(ctx, mysqlsql.DeleteWriteJobParams{
 			QueueID: j.queueID,
 			JobID:   id,
 		})
 	default:
-		return dbsql.New(j.db).DeleteWriteJob(ctx, dbsql.DeleteWriteJobParams{
+		return dbsql.New(db).DeleteWriteJob(ctx, dbsql.DeleteWriteJobParams{
 			QueueID: j.queueID,
 			JobID:   id,
 		})

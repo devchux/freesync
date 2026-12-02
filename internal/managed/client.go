@@ -138,7 +138,10 @@ func (c *Client) Request(ctx context.Context, method, action string, params url.
 	case http.StatusNotFound:
 		return nil, fs.ErrNotExist
 	case http.StatusConflict:
-		if action == "move-file" || action == "file" || action == "chunk-plan" || action == "read" || action == "restore" || action == "write-session" || action == "small-file" {
+		if action == "move-file" || action == "file" || action == "chunk-plan" || action == "read" || action == "restore" ||
+			action == "write-session" || action == "small-file" ||
+			(action == "directory" && method == http.MethodDelete && params.Has("revision")) ||
+			(action == "symlink" && params.Get("revision") != "") {
 			return nil, storage.ErrFileChanged
 		}
 		return nil, fs.ErrExist
@@ -286,6 +289,20 @@ func (c *Client) CommitDirectory(ctx context.Context, key, id string, _ bool) er
 		return err
 	}
 	return response.Close()
+}
+
+func (c *Client) DirectoryRevision(ctx context.Context, key string) (string, error) {
+	var revision string
+	err := c.get(ctx, "directory", url.Values{"path": {key}}, &revision)
+	return revision, err
+}
+
+func (c *Client) RemoveDirectoryRevision(ctx context.Context, key, revision string) error {
+	body, err := c.Request(ctx, http.MethodDelete, "directory", url.Values{"path": {key}, "revision": {revision}}, nil)
+	if err != nil {
+		return err
+	}
+	return body.Close()
 }
 
 func (c *Client) RemoveDirectory(ctx context.Context, key string) error {

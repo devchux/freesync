@@ -24,9 +24,6 @@ func (s *Server) commitSmallFile(w http.ResponseWriter, r *http.Request, drive, 
 	limit := int64(smallFileLimit)
 	symlink := r.PathValue("action") == "symlink"
 	if symlink {
-		if base != "" {
-			return fs.ErrInvalid
-		}
 		limit = storage.MaxSymlinkSize
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
@@ -70,9 +67,14 @@ func (c *Client) CommitSmallFile(ctx context.Context, key, revision, id string, 
 }
 
 func (c *Client) CreateSymlink(ctx context.Context, key, id, target string) error {
+	return c.CommitSymlink(ctx, key, "", id, []byte(target))
+}
+
+// CommitSymlink publishes a staged target using its observed destination revision.
+func (c *Client) CommitSymlink(ctx context.Context, key, revision, id string, target []byte) error {
 	body, err := c.Request(ctx, http.MethodPut, "symlink", url.Values{
-		"path": {key}, "commit": {id},
-	}, bytes.NewBufferString(target))
+		"path": {key}, "revision": {revision}, "commit": {id},
+	}, bytes.NewReader(target))
 	if err != nil {
 		return err
 	}

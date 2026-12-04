@@ -13,7 +13,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatFileSize, mediaPreviewType, type FileView, type Selection } from "@/features/dashboard/lib/files";
+import { formatFileSize, type FileView, type Selection } from "@/features/dashboard/lib/files";
 import type { SavedConnection } from "../types";
 import { FileActions, type FileAction } from "./file-actions";
 import { FileThumbnail, FileVisual } from "./file-visual";
@@ -170,7 +170,7 @@ export function FileListing<T extends ListingItem>({ items, view, label, onOpen,
                     {visual}
                     {details}
                   </Link>
-                ) : (item.canPreview ?? item.canTransfer ?? true) && mediaPreviewType(entry) ? (
+                ) : (item.canPreview ?? item.canTransfer ?? true) && !entry.directory ? (
                   <button
                     type="button"
                     className="flex h-full w-full flex-col items-center gap-2 rounded-xl px-2 py-2 text-center hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
@@ -235,7 +235,7 @@ export function FileListing<T extends ListingItem>({ items, view, label, onOpen,
                         >
                           {name}
                         </Link>
-                      ) : (item.canPreview ?? item.canTransfer ?? true) && mediaPreviewType(entry) ? (
+                      ) : (item.canPreview ?? item.canTransfer ?? true) && !entry.directory ? (
                         <button type="button" className="flex min-h-11 items-center gap-2 py-2 text-start hover:underline" onClick={() => handleAction("preview", item)}>
                           <Eye aria-hidden="true" className="size-4 shrink-0" />
                           {name}

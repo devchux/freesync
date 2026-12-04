@@ -1,3 +1,4 @@
+import { FilePreview } from "./file-preview";
 import { useModalDialog } from "../hooks/modal-dialog";
 import { Download, Ellipsis, Eye, History, Info, RotateCcw, SquareCheck, Trash2, X } from "lucide-react";
 import { flushSync } from "react-dom";
@@ -17,7 +18,7 @@ import { FieldError } from "@/components/ui/field";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { createFileTransfer } from "../api/files";
 import { apiErrorMessage } from "@/utils/errors";
-import { formatFileSize, mediaPreviewType, type Selection } from "@/features/dashboard/lib/files";
+import { formatFileSize, type Selection } from "@/features/dashboard/lib/files";
 
 export type FileAction = Selection & { kind: "preview" | "download" | "delete" | "select" | "info" };
 
@@ -50,7 +51,7 @@ export function FileActions({ entry, path, onAction, canTransfer = true, canPrev
           <Button variant="ghost" className="justify-start" onClick={() => choose("info")}>
             <Info aria-hidden="true" data-icon="inline-start" /> View info
           </Button>
-          {canPreview && mediaPreviewType(entry) && (
+          {canPreview && !entry.directory && (
             <Button variant="ghost" className="justify-start" onClick={() => choose("preview")}>
               <Eye aria-hidden="true" data-icon="inline-start" /> Preview
             </Button>
@@ -156,69 +157,56 @@ export function DeleteItemsDialog<T extends Selection>({ items, removeItem, onCl
   );
 }
 
-export function FileActionDialog({ action, connectionId, passphrase, previewURL, onClose }: {
+export function FileActionDialog({ action, connectionId, passphrase, previewURL, downloadURL, onClose }: {
   action: Selection & { kind: "preview" | "download" };
   connectionId?: string;
   previewURL?: string;
+  downloadURL?: string;
+  passphrase?: string;
+  onClose: () => void;
+}) {
+  return action.kind === "preview"
+    ? <FilePreview key={action.path} target={action} connectionId={connectionId} passphrase={passphrase}
+        previewURL={previewURL} downloadURL={downloadURL} onClose={onClose} />
+    : <DownloadDialog target={action} connectionId={connectionId!} passphrase={passphrase} onClose={onClose} />;
+}
+
+function DownloadDialog({ target, connectionId, passphrase, onClose }: {
+  target: Selection;
+  connectionId: string;
   passphrase?: string;
   onClose: () => void;
 }) {
   const titleId = useId();
-  const [pending, setPending] = useState(true);
-  const [error, setError] = useState("");
   const [url, setUrl] = useState("");
-  const { entry, kind, path } = action;
-
-  const dialog = useModalDialog(kind);
+  const [error, setError] = useState("");
+  const dialog = useModalDialog();
+  const { entry, path } = target;
 
   useEffect(() => {
     const controller = new AbortController();
-    const transfer = connectionId
-      ? createFileTransfer({ entry, path }, connectionId, passphrase, kind === "preview", controller.signal).then(({ data }) => data.url)
-      : Promise.resolve(previewURL ?? "");
-    transfer.then((url) => setUrl(url))
+    createFileTransfer({ entry, path }, connectionId, passphrase, false, controller.signal)
+      .then(({ data }) => { if (!controller.signal.aborted) setUrl(data.url); })
       .catch((cause) => {
         if (!controller.signal.aborted) setError(apiErrorMessage(cause, "Couldn’t open the item."));
-      })
-      .finally(() => { if (!controller.signal.aborted) setPending(false); });
+      });
     return () => controller.abort();
-  }, [connectionId, entry.directory, kind, passphrase, path, previewURL]);
+  }, [connectionId, entry, passphrase, path]);
 
-  const media = mediaPreviewType(entry);
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={titleId}
-      onClose={() => { if (!dialog.current?.open) onClose(); }}
-      className={`fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-auto rounded-xl border bg-card p-5 text-card-foreground shadow-lg backdrop:bg-black/40 ${kind === "preview" ? "max-w-4xl" : "max-w-md"}`}
-    >
+    <dialog ref={dialog} aria-labelledby={titleId} onClose={() => { if (!dialog.current?.open) onClose(); }}
+      className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-md rounded-xl border bg-card p-5 text-card-foreground shadow-lg backdrop:bg-black/40">
       <div className="grid gap-4">
-        <h2 id={titleId} className="wrap-anywhere text-lg font-semibold">
-          {kind === "preview" ? "Preview" : "Download"} {entry.name}
-        </h2>
-        {!entry.directory && (
-          <p className="text-sm text-muted-foreground tabular-nums">{formatFileSize(entry.size)}</p>
-        )}
-        {pending && <p role="status" className="text-sm">Opening…</p>}
+        <h2 id={titleId} className="wrap-anywhere text-lg font-semibold">Download {entry.name}</h2>
+        {!entry.directory && <p className="text-sm text-muted-foreground">{formatFileSize(entry.size)}</p>}
+        {!url && !error && <p role="status" className="text-sm">Preparing download…</p>}
         {error && <FieldError>{error}</FieldError>}
-        {kind === "preview" && url && !error && (
-          media === "video" ? (
-            <video src={url} controls playsInline preload="metadata" className="mx-auto max-h-[70dvh] w-full" onError={() => setError("This video couldn’t play in your browser.")} />
-          ) : (
-            <img src={url} alt={entry.name} className="mx-auto max-h-[70dvh] max-w-full object-contain" onError={() => setError("This image couldn’t be displayed.")} />
-          )
-        )}
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="outline" onClick={() => dialog.current?.close()}>
-            <X aria-hidden="true" data-icon="inline-start" />
-            Close
-          </Button>
-          {kind === "download" && url && (
-            <Button render={<a href={url} download onClick={() => dialog.current?.close()} />} nativeButton={false}>
-              <Download aria-hidden="true" data-icon="inline-start" />
-              {entry.directory ? "Download ZIP" : "Download file"}
-            </Button>
-          )}
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={() => dialog.current?.close()}>Close</Button>
+          {url && <Button render={<a href={url} download onClick={() => dialog.current?.close()} />} nativeButton={false}>
+            <Download aria-hidden="true" data-icon="inline-start" />
+            {entry.directory ? "Download ZIP" : "Download file"}
+          </Button>}
         </div>
       </div>
     </dialog>

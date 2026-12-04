@@ -31,14 +31,19 @@ export function canPreviewFile(entry: FileEntry) {
     previewExtensions.includes(fileExtension(entry.name));
 }
 
-const imageFormats = ["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "ico", "svg"];
+const imageFormats = ["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "ico", "svg", "heic", "heif"];
 const videoFormats = ["mp4", "m4v", "webm", "mov", "ogv"];
 
-export function mediaPreviewType(entry: FileEntry) {
+export function filePreviewType(entry: FileEntry) {
   if (entry.directory) return;
   const extension = fileExtension(entry.name);
   if (imageFormats.includes(extension)) return "image";
   if (videoFormats.includes(extension)) return "video";
+  if (extension === "pdf") return "pdf";
+  if (extension === "docx") return "word";
+  if (["xlsx", "xls", "ods", "csv", "tsv"].includes(extension)) return "sheet";
+  if (["txt", "md", "log", "json", "xml", "html", "css", "js", "jsx", "ts", "tsx", "go",
+    "py", "rs", "java", "c", "cpp", "h", "sh", "sql", "yaml", "yml", "toml"].includes(extension)) return "text";
 }
 
 export function folderSearch(path: string, view: FileView) {

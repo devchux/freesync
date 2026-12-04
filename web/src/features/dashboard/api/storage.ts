@@ -1,7 +1,8 @@
 import { isAxiosError } from "axios";
 import { api } from "@/lib/axios";
 
-import { DIRECT_API, type Provider } from "@/utils/constants";
+import { DIRECT_API } from "@/utils/constants";
+import type { Provider } from "@/features/dashboard/lib/storage-providers";
 import type { SavedConnection } from "../types";
 type Settings = { provider: Provider } & Record<string, unknown>;
 type ConnectionInput = { settings: Settings; passphrase: string };

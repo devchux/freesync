@@ -1,7 +1,7 @@
-import { RefreshCw } from "lucide-react";
+import { DashboardFileLinks, RouteLoadStatus } from "./shared";
 import { ROUTES, SETTINGS_LINKS } from "@/utils/constants";
 import { useState } from "react";
-import { Activity, ArrowLeft, ChevronDown, FolderOpen, HardDrive, Settings, Trash2 } from "lucide-react";
+import { ArrowLeft, ChevronDown, HardDrive, Settings } from "lucide-react";
 import {
   Navigate,
   Link,
@@ -14,9 +14,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { DashboardLayout } from "@/app/layouts/dashboard";
-import { OnboardingLayout } from "@/app/layouts/onboarding";
-import { Button } from "@/components/ui/button";
-import { StatusMessage } from "@/components/ui/status";
+
 import { useDirectConnections } from "@/features/dashboard/hooks/storage";
 import {
   AddStorageConnectionPage,
@@ -57,23 +55,13 @@ export function DirectDashboardRoutes() {
     );
   if (!connections.data && !independent) {
     return (
-      <OnboardingLayout>
-        <StatusMessage
-          loading={connections.isPending}
-          error={connections.isError}
-          title={
-            connections.isError
-              ? "Couldn’t load storage connections"
-              : "Loading storage connections…"
-          }
-        />
-        {connections.isError && (
-          <Button className="mt-4" onClick={() => void connections.refetch()}>
-            <RefreshCw aria-hidden="true" data-icon="inline-start" />
-            Retry
-          </Button>
-        )}
-      </OnboardingLayout>
+      <RouteLoadStatus
+        loading={connections.isPending}
+        error={connections.isError}
+        loadingTitle="Loading storage connections…"
+        errorTitle="Couldn’t load storage connections"
+        retry={() => void connections.refetch()}
+      />
     );
   }
 
@@ -95,18 +83,7 @@ export function DirectDashboardRoutes() {
         <HardDrive aria-hidden="true" className="size-4 shrink-0" />
         Storage
       </NavLink>
-      <NavLink to={ROUTES.files} className="dashboard-link">
-        <FolderOpen aria-hidden="true" className="size-4 shrink-0" />
-        Files
-      </NavLink>
-      <NavLink to={ROUTES.trash} className="dashboard-link">
-        <Trash2 aria-hidden="true" className="size-4 shrink-0" />
-        Trash
-      </NavLink>
-      <NavLink to={ROUTES.activity} className="dashboard-link">
-        <Activity aria-hidden="true" className="size-4 shrink-0" />
-        Activity
-      </NavLink>
+      <DashboardFileLinks />
       <div className="grid gap-1 max-md:basis-full">
         <div className="flex rounded-lg">
           <NavLink

@@ -7,13 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/devchux/freesync/internal/streamio"
 )
 
 const multipartThreshold = 64 << 20
@@ -71,10 +72,7 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, body io.Re
 	if err != nil {
 		return err
 	}
-	source, ok := body.(io.ReaderAt)
-	if !ok {
-		source = &seekingReaderAt{ReadSeeker: body}
-	}
+	source := streamio.ReaderAt(body)
 	uploadID, confirmed, durable, err := s.multipartSession(ctx, &s3.CreateMultipartUploadInput{
 		Bucket: &s.bucket, Key: in.Key, Metadata: in.Metadata,
 		ChecksumAlgorithm: types.ChecksumAlgorithmSha256,
@@ -163,20 +161,6 @@ func uploadPart(ctx context.Context, s *S3, key, uploadID *string, reader *io.Se
 		return types.CompletedPart{}, fmt.Errorf("S3 returned an invalid checksum or ETag for part %d", number)
 	}
 	return types.CompletedPart{PartNumber: &number, ETag: out.ETag, ChecksumSHA256: &checksum}, nil
-}
-
-type seekingReaderAt struct {
-	io.ReadSeeker
-	mu sync.Mutex
-}
-
-func (r *seekingReaderAt) ReadAt(p []byte, offset int64) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, err := r.Seek(offset, io.SeekStart); err != nil {
-		return 0, err
-	}
-	return io.ReadFull(r, p)
 }
 
 // copyMultipart transfers byte ranges within S3 and applies the destination

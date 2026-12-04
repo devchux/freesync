@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/devchux/freesync/internal/chunks"
@@ -30,9 +29,7 @@ func (c *Client) CommitPatchWithProgress(ctx context.Context, key, revision, id 
 	if len(data) > maxPatchBody {
 		return fs.ErrInvalid
 	}
-	response, err := c.Request(ctx, http.MethodPatch, "file", url.Values{
-		"path": {key}, "revision": {revision}, "commit": {id},
-	}, countUpload(bytes.NewReader(data), int64(len(data)), progress))
+	response, err := c.Request(ctx, http.MethodPatch, "file", commitParams(key, revision, id), countUpload(bytes.NewReader(data), int64(len(data)), progress))
 	if err != nil {
 		return err
 	}

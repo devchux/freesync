@@ -1,4 +1,4 @@
-import type { Provider } from "@/utils/constants";
+import type { Provider } from "@/features/dashboard/lib/storage-providers";
 
 export type Mode = "direct" | "managed"
 export type Row = { name: string; access: string; status: string; owner: boolean; pending: boolean }

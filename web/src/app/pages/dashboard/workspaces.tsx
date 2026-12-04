@@ -1,9 +1,7 @@
 import { ExternalLink, Server } from "lucide-react";
-import { ROUTES } from "@/utils/constants";
 import { loadRecentServers, rememberRecentServer } from "@/utils/browser";
 import { parseServerAddress } from "@/utils/urls";
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";

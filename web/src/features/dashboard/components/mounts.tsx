@@ -31,7 +31,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Separator } from "@/components/ui/separator";
-import { QUERY_KEYS, STORAGE_PROVIDERS } from "@/utils/constants";
+import { QUERY_KEYS } from "@/utils/constants";
+import { STORAGE_PROVIDERS } from "@/features/dashboard/lib/storage-providers";
 import { mountIsActive } from "@/features/dashboard/lib/storage";
 import { storageFilesURL } from "@/utils/urls";
 import type { SavedConnection } from "../types";

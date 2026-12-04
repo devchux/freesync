@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/devchux/freesync/internal/database"
@@ -54,9 +53,7 @@ func (s *Server) commitSmallFile(w http.ResponseWriter, r *http.Request, drive, 
 }
 
 func (c *Client) CommitSmallFile(ctx context.Context, key, revision, id string, data []byte) (string, error) {
-	body, err := c.Request(ctx, http.MethodPut, "small-file", url.Values{
-		"path": {key}, "revision": {revision}, "commit": {id},
-	}, bytes.NewReader(data))
+	body, err := c.Request(ctx, http.MethodPut, "small-file", commitParams(key, revision, id), bytes.NewReader(data))
 	if err != nil {
 		return "", err
 	}
@@ -72,9 +69,7 @@ func (c *Client) CreateSymlink(ctx context.Context, key, id, target string) erro
 
 // CommitSymlink publishes a staged target using its observed destination revision.
 func (c *Client) CommitSymlink(ctx context.Context, key, revision, id string, target []byte) error {
-	body, err := c.Request(ctx, http.MethodPut, "symlink", url.Values{
-		"path": {key}, "revision": {revision}, "commit": {id},
-	}, bytes.NewReader(target))
+	body, err := c.Request(ctx, http.MethodPut, "symlink", commitParams(key, revision, id), bytes.NewReader(target))
 	if err != nil {
 		return err
 	}

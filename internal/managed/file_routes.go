@@ -26,7 +26,10 @@ func (s *Server) stat(ctx context.Context, drive, key string) (storage.FileInfo,
 }
 
 func managedObject(file database.ManagedFile) storage.Object {
-	object := storage.Object{Symlink: strings.HasPrefix(file.Revision, storage.SymlinkPrefix), Key: file.Path, Size: file.Size, LastModified: time.Unix(0, file.Modified).UTC()}
+	object := storage.Object{Symlink: strings.HasPrefix(file.Revision, storage.SymlinkPrefix), Key: file.Path, Size: file.Size}
+	if file.Modified != 0 {
+		object.LastModified = time.Unix(0, file.Modified).UTC()
+	}
 	if file.Created != 0 {
 		created := time.Unix(0, file.Created).UTC()
 		object.Created = &created

@@ -222,6 +222,24 @@ func (s *S3) ListDirectory(ctx context.Context, prefix string) ([]Object, error)
 	return s.list(ctx, prefix, aws.String("/"))
 }
 
+// DirectoryInfo uses a marker when one exists. For an implicit directory,
+// the first stored descendant provides an approximate modification time.
+func (s *S3) DirectoryInfo(ctx context.Context, prefix string) (FileInfo, error) {
+	page, err := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket:  aws.String(s.bucket),
+		Prefix:  aws.String(prefix),
+		MaxKeys: aws.Int32(1),
+	})
+	if err != nil {
+		return FileInfo{}, err
+	}
+	if len(page.Contents) == 0 {
+		return FileInfo{}, nil
+	}
+	object := page.Contents[0]
+	return FileInfo{Object: Object{Key: aws.ToString(object.Key), LastModified: aws.ToTime(object.LastModified)}}, nil
+}
+
 func (s *S3) list(ctx context.Context, prefix string, delimiter *string) ([]Object, error) {
 	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
 		Bucket:    aws.String(s.bucket),

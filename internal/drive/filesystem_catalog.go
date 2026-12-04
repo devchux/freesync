@@ -90,6 +90,10 @@ func (f *filesystem) updateWriteCatalog(job writeJob, committed *service.DriveEn
 			f.disk.DeleteMetadata("dir:" + key)
 		}
 		if job.Directory {
+			f.metadata.Delete(key + "/")
+			if f.disk != nil {
+				f.disk.DeleteMetadata("file:" + key + "/")
+			}
 			f.directories.Delete(key)
 		}
 	}

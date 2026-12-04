@@ -272,6 +272,7 @@ func appendAzureObjects(objects []Object, blobs []*container.BlobItem) ([]Object
 			if blob.Properties.ContentLength != nil {
 				object.Size = *blob.Properties.ContentLength
 			}
+			object.Created = blob.Properties.CreationTime
 			if blob.Properties.LastModified != nil {
 				object.LastModified = *blob.Properties.LastModified
 			}

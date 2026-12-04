@@ -91,7 +91,7 @@ func (a *AzureBlob) Stat(ctx context.Context, key string) (FileInfo, error) {
 	if err != nil {
 		return FileInfo{}, fmt.Errorf("stat Azure blob %q: %w", key, err)
 	}
-	file := FileInfo{Object: Object{Key: key}}
+	file := FileInfo{Object: Object{Key: key, Created: out.CreationTime}}
 	if out.ContentLength != nil {
 		file.Size = *out.ContentLength
 	}

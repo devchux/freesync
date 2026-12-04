@@ -733,3 +733,25 @@ func TestFilesystemBufferedUploadRetriesWithSameCommitID(t *testing.T) {
 		t.Fatalf("conflicted upload was retried: %v", remote.ids)
 	}
 }
+
+func TestMountDirectoryTimestamps(t *testing.T) {
+	created := time.Date(2024, 3, 1, 10, 20, 30, 0, time.UTC)
+	modified := created.Add(time.Hour)
+	mount := &filesystem{}
+	entry := service.DriveEntry{Directory: true, File: storage.Object{
+		Created: &created, LastModified: modified,
+	}}
+
+	var stat fuse.Stat_t
+	mount.setAttributes(&stat, entry)
+	if stat.Mtim != fuse.NewTimespec(modified) || stat.Birthtim != fuse.NewTimespec(created) {
+		t.Fatalf("directory timestamps: modified %+v, created %+v", stat.Mtim, stat.Birthtim)
+	}
+
+	stat = fuse.Stat_t{}
+	entry.File.Created = nil
+	mount.setAttributes(&stat, entry)
+	if stat.Birthtim != stat.Mtim {
+		t.Fatalf("directory creation fallback: got %+v, want %+v", stat.Birthtim, stat.Mtim)
+	}
+}

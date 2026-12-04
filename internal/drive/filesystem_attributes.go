@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devchux/freesync/internal/service"
+	"github.com/devchux/freesync/internal/storage"
 	"github.com/winfsp/cgofuse/fuse"
 )
 
@@ -115,6 +116,21 @@ func (f *filesystem) Getattr(name string, stat *fuse.Stat_t, handle uint64) int 
 	if err := f.resolveSymlinkType(ctx, &entry); err != nil {
 		return fileStatus(err)
 	}
+	if entry.Directory && entry.File.LastModified.IsZero() && name != "/" {
+		if source, ok := f.store.(interface {
+			DirectoryInfo(context.Context, string) (storage.FileInfo, error)
+		}); ok {
+			key := strings.TrimPrefix(name, "/") + "/"
+			info, err := f.metadata.LoadCoalesced(ctx, key, func() (storage.FileInfo, error) {
+				return catalogLoad(ctx, f, "file:"+key, func() (storage.FileInfo, error) {
+					return source.DirectoryInfo(ctx, key)
+				})
+			})
+			if err == nil {
+				entry.File = info.Object
+			}
+		}
+	}
 	f.setAttributes(stat, entry)
 	f.applyMountAttributes(name, stat)
 	return 0
@@ -123,6 +139,16 @@ func (f *filesystem) Getattr(name string, stat *fuse.Stat_t, handle uint64) int 
 func (f *filesystem) setAttributes(stat *fuse.Stat_t, entry service.DriveEntry) {
 	if runtime.GOOS != "windows" {
 		stat.Uid, stat.Gid = uint32(os.Getuid()), uint32(os.Getgid())
+	}
+	modified := entry.File.LastModified
+	if !modified.IsZero() {
+		stat.Mtim = fuse.NewTimespec(modified)
+		stat.Ctim = stat.Mtim
+		stat.Atim = stat.Mtim
+		stat.Birthtim = stat.Mtim
+	}
+	if created := entry.File.Created; created != nil && !created.IsZero() {
+		stat.Birthtim = fuse.NewTimespec(*created)
 	}
 	if entry.Directory {
 		stat.Mode = fuse.S_IFDIR | 0o555
@@ -141,5 +167,4 @@ func (f *filesystem) setAttributes(stat *fuse.Stat_t, entry service.DriveEntry) 
 	}
 	stat.Nlink = 1
 	stat.Size = entry.File.Size
-	stat.Mtim = fuse.NewTimespec(entry.File.LastModified)
 }

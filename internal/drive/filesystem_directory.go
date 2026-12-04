@@ -100,7 +100,7 @@ func (f *filesystem) mutateDirectory(name string, create bool) (status int) {
 		}
 		if f.cloud != nil {
 			err := writer.MakeDirectory(ctx, key)
-			job := writeJob{Key: key, Directory: true}
+			job := writeJob{Key: key, Directory: true, Modified: time.Now()}
 			if err == nil {
 				entry := job.entry()
 				f.changeWriteCatalog(job, &entry, true)

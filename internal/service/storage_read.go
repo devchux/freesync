@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -70,6 +71,22 @@ func DriveEntries(prefix string, objects []storage.Object) []DriveEntry {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	return entries
+}
+
+// DirectoryInfo resolves timestamps hidden by delimiter-based listings.
+func (s *Storage) DirectoryInfo(ctx context.Context, prefix string) (storage.FileInfo, error) {
+	switch backend := s.backend.(type) {
+	case *storage.S3:
+		return backend.DirectoryInfo(ctx, prefix)
+	case *storage.AzureBlob:
+		info, err := backend.Stat(ctx, prefix)
+		if errors.Is(err, fs.ErrNotExist) {
+			return storage.FileInfo{}, nil
+		}
+		return info, err
+	default:
+		return storage.FileInfo{}, nil
+	}
 }
 
 func (s *Storage) Stat(ctx context.Context, key string) (storage.FileInfo, error) {

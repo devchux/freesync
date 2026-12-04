@@ -13,7 +13,6 @@ import (
 
 	"github.com/devchux/freesync/internal/cache"
 	"github.com/devchux/freesync/internal/config"
-	"github.com/devchux/freesync/internal/database"
 	"github.com/devchux/freesync/internal/drive"
 	"github.com/devchux/freesync/internal/managed"
 	"github.com/devchux/freesync/internal/service"
@@ -220,8 +219,12 @@ func runDriveMount(args []string) error {
 	var caches cache.Config
 	flags := flag.NewFlagSet("drive mount", flag.ContinueOnError)
 	cfg.bind(flags, "")
-	writable := flags.Bool("write", false, "enable queued writes where supported")
+	writable := flags.Bool("write", false, "enable writable mounting with automatic deferred sync")
+	deferred := flags.Bool("deferred", false, "stage writes locally and sync closed files in the background")
+	hold := flags.Bool("hold", false, "stage writes until the publish command")
+	immediate := flags.Bool("immediate", false, "use the legacy write queue to finish existing uploads")
 	fallback := flags.Int64("cloudinary-fallback-bytes", 0, "maximum bytes for Cloudinary full-download fallback")
+	spoolLimit := flags.Int64("write-spool-bytes", 8<<30, "write spool budget in bytes (default 8 GiB for direct drives, unlimited for managed drives; 0 disables the limit)")
 	diskCache := flags.Bool("disk-cache", true, "persist revisioned file data and mount metadata")
 	flags.DurationVar(&caches.DataTTL, "data-ttl", 30*time.Second, "file data cache lifetime")
 	flags.DurationVar(&caches.MetadataTTL, "metadata-ttl", 5*time.Second, "directory listing and file metadata cache lifetime")
@@ -231,8 +234,14 @@ func runDriveMount(args []string) error {
 		}
 		return err
 	}
-	if flags.NArg() != 0 || *fallback < 0 || caches.DataTTL < 0 || caches.MetadataTTL < 0 {
-		return errors.New("mount requires non-negative cache durations and fallback bytes and no positional arguments")
+	if *fallback < 0 || *spoolLimit < 0 || caches.DataTTL < 0 || caches.MetadataTTL < 0 {
+		return errors.New("mount requires non-negative cache durations and byte limits")
+	}
+	if *deferred && *hold || *immediate && (*deferred || *hold) {
+		return errors.New("select only one of --deferred, --hold, or --immediate")
+	}
+	if flags.NArg() != 0 {
+		return errors.New("drive mount takes no positional arguments")
 	}
 	path, err := config.SettingsPath()
 	if err != nil {
@@ -244,7 +253,6 @@ func runDriveMount(args []string) error {
 	}
 	var remote drive.MountStorage
 	var spool string
-	var sqliteQueue string
 	switch cfg.Backend {
 	case "direct":
 		provider, err := config.LoadStorageSettings(filepath.Join(configDir, "storage.json"))
@@ -281,21 +289,29 @@ func runDriveMount(args []string) error {
 		}
 		remote = client
 		spool = config.ManagedQueuePath(configDir, cfg.Server, cfg.Drive, accountID)
-		sqliteQueue = filepath.Join(spool, "queue.sqlite")
 		caches.DiskPath = filepath.Join(spool, "read-cache.sqlite")
 	default:
 		return fmt.Errorf("unknown drive backend %q", cfg.Backend)
 	}
 	var writes *drive.WriteConfig
-	if *writable {
+	if *writable || *deferred || *hold || *immediate {
 		db, err := config.MountDatabaseConfig(path)
 		if err != nil {
 			return err
 		}
-		if db.Type == database.SQLite && db.Address == "" {
-			db.Address = sqliteQueue
-		}
 		writes = &drive.WriteConfig{SpoolDir: spool, Database: db}
+		if cfg.Backend == "direct" {
+			writes.SpoolLimit = *spoolLimit
+		} else {
+			flags.Visit(func(flag *flag.Flag) {
+				if flag.Name == "write-spool-bytes" {
+					writes.SpoolLimit = *spoolLimit
+				}
+			})
+		}
+	}
+	if writes != nil && !*immediate {
+		writes.Deferred = &drive.DeferredRun{Automatic: !*hold}
 	}
 	if !*diskCache {
 		caches.DiskPath = ""

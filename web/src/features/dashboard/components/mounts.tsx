@@ -1,6 +1,5 @@
-import { FolderOpen, HardDrive, Unplug, X } from "lucide-react";
+import { Copy, Ellipsis, FolderOpen, HardDrive, Unplug, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Copy, Ellipsis } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { flushSync } from "react-dom";
@@ -32,11 +31,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Separator } from "@/components/ui/separator";
-import { QUERY_KEYS, STORAGE_PROVIDERS } from "@/utils/constants";
+import { QUERY_KEYS } from "@/utils/constants";
+import { STORAGE_PROVIDERS } from "@/features/dashboard/lib/storage-providers";
 import { mountIsActive } from "@/features/dashboard/lib/storage";
 import { storageFilesURL } from "@/utils/urls";
 import type { SavedConnection } from "../types";
-import { useMountStatus, useStopMount } from "../hooks/storage";
+import { useMountStatus, useStopMount } from "../hooks/mount";
 import { StorageItemsDialog, storageActions, type StorageAction } from "./add-storage-items";
 import { MountConnection } from "./mount";
 

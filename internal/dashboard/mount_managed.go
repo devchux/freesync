@@ -7,8 +7,6 @@ import (
 	"time"
 
 	"github.com/devchux/freesync/internal/config"
-	"github.com/devchux/freesync/internal/database"
-	"github.com/devchux/freesync/internal/drive"
 	"github.com/devchux/freesync/internal/managed"
 )
 
@@ -63,22 +61,14 @@ func (d *dashboardStorage) mountAuthorized(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	spool := config.ManagedQueuePath(d.dir, server, name, account.ID)
-	var writes *drive.WriteConfig
-	if writable {
-		if !client.WritableMount() {
-			http.Error(w, "This account has read-only access", http.StatusForbidden)
-			return
-		}
-		settings := filepath.Join(d.dir, "settings.json")
-		db, err := config.MountDatabaseConfig(settings)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		if db.Type == database.SQLite && db.Address == "" {
-			db.Address = filepath.Join(spool, "queue.sqlite")
-		}
-		writes = &drive.WriteConfig{SpoolDir: spool, Database: db}
+	if writable && !client.WritableMount() {
+		http.Error(w, "This account has read-only access", http.StatusForbidden)
+		return
+	}
+	writes, err := d.writableMountConfig(spool, writable)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
 	}
 	if ctx.Err() != nil || mountCtx.Err() != nil {
 		w.WriteHeader(http.StatusRequestTimeout)

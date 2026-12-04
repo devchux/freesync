@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -17,47 +18,103 @@ import (
 	"github.com/winfsp/cgofuse/fuse"
 )
 
-func (f *filesystem) Unlink(name string) int {
-	if f.queue == nil {
+func (f *filesystem) Unlink(name string) (status int) {
+	if !f.writable() {
 		return -fuse.EROFS
 	}
-	f.mutations.Lock()
-	defer f.mutations.Unlock()
+	defer f.reservePaths(name)()
+	if f.deferProject != "" {
+		defer f.queue.pinPaths(strings.TrimPrefix(name, "/"))()
+	}
+	if err := f.deferredMutation(name); err != nil {
+		return fileStatus(err)
+	}
+	defer func() {
+		if status == 0 {
+			f.moveMountAttributes(name, "")
+		}
+	}()
 	key := strings.TrimPrefix(name, "/")
 	if f.activeEdit(key) != nil {
 		return -fuse.EBUSY
 	}
-	if job, ok := f.queue.pending(key); ok {
-		if job.Directory {
-			return -fuse.EISDIR
+	if f.queue != nil {
+		if job, ok := f.queue.pending(key); ok {
+			if job.Directory {
+				return -fuse.EISDIR
+			}
+			if f.deferProject != "" {
+				return fileStatus(f.queue.discardDeferredFile(key))
+			}
+			if f.directDeletes {
+				return -fuse.EBUSY
+			}
+			return fileStatus(f.queue.discardPending(key))
 		}
-		return fileStatus(f.queue.discardPending(key))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	entry, err := f.lookupFresh(ctx, name)
+	lookup := f.lookupFresh
+	if f.deferProject != "" {
+		lookup = f.lookup
+	}
+	entry, err := lookup(ctx, name)
 	if err != nil {
 		return fileStatus(err)
 	}
 	if entry.Directory {
 		return -fuse.EISDIR
 	}
-	info, err := f.editableFile(ctx, key)
-	if err != nil {
+	revision := entry.File.ListedRevision
+	if revision == "" || revision == "*" {
+		info, err := f.editableFile(ctx, key)
+		if err != nil {
+			return fileStatus(err)
+		}
+		revision = info.Revision
+	}
+	if f.directDeletes {
+		err := f.store.(writeRemote).CommitDelete(ctx, key, revision)
+		job := writeJob{Key: key}
+		if err == nil {
+			f.commitDirectDelete(job)
+		} else {
+			f.invalidateWrite(job)
+		}
 		return fileStatus(err)
 	}
-	return fileStatus(f.queue.enqueue(writeJob{Key: key, Revision: info.Revision}))
+	if f.cloud != nil {
+		return f.directoryResult(f.store.(writeRemote).CommitDelete(ctx, key, revision))
+	}
+	return fileStatus(f.queue.enqueue(writeJob{Key: key, Revision: revision}))
 }
 
-func (f *filesystem) Rename(from, to string) int {
-	if f.queue == nil {
+func (f *filesystem) Rename(from, to string) (status int) {
+	if f.finderTrash && strings.HasPrefix(to, "/.Trashes/") {
+		defer func() {
+			if status != 0 {
+				log.Printf("FreeSync: move %q to Trash: %v", from, fuse.Error(status))
+			}
+		}()
+	}
+	if !f.writable() {
 		return -fuse.EROFS
 	}
 	if !visibleName(path.Base(to)) || to == "/" {
 		return -fuse.EINVAL
 	}
-	f.mutations.Lock()
-	defer f.mutations.Unlock()
+	defer f.reservePaths(from, to)()
+	if err := f.deferredMutation(from, to); err != nil {
+		return fileStatus(err)
+	}
+	defer func() {
+		if status == 0 && from != to {
+			f.moveMountAttributes(from, to)
+		}
+	}()
+	if f.deferProject != "" {
+		defer f.queue.pinPaths(strings.TrimPrefix(from, "/"), strings.TrimPrefix(to, "/"))()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	entry, err := f.lookupRecent(ctx, from)
@@ -74,8 +131,16 @@ func (f *filesystem) Rename(from, to string) int {
 	if f.activeEdit(source) != nil || f.activeEdit(destination) != nil {
 		return -fuse.EBUSY
 	}
-	if _, ok := f.queue.pending(destination); ok {
-		return -fuse.EBUSY
+	if f.deferProject != "" {
+		return fileStatus(f.renameDeferredFile(ctx, source, destination))
+	}
+	var sourcePending, destinationPending bool
+	if f.queue != nil {
+		_, sourcePending = f.queue.pending(source)
+		_, destinationPending = f.queue.pending(destination)
+		if destinationPending {
+			return -fuse.EBUSY
+		}
 	}
 	parent, err := f.lookupRecent(ctx, path.Dir(to))
 	if err != nil {
@@ -84,6 +149,7 @@ func (f *filesystem) Rename(from, to string) int {
 	if !parent.Directory {
 		return -fuse.ENOTDIR
 	}
+
 	var revision string
 	target, err := f.lookupRecent(ctx, to)
 	switch {
@@ -99,7 +165,9 @@ func (f *filesystem) Rename(from, to string) int {
 	case !errors.Is(err, fs.ErrNotExist):
 		return fileStatus(err)
 	}
-	if _, ok := f.queue.pending(source); ok {
+	if sourcePending {
+		// The worker may have started publishing while we checked the target.
+		// movePending revalidates that the source is still an unsent create.
 		return fileStatus(f.queue.movePending(source, destination, revision))
 	}
 	info, err := f.editableFile(ctx, source)
@@ -108,7 +176,10 @@ func (f *filesystem) Rename(from, to string) int {
 	}
 	if mover, ok := f.store.(interface {
 		MoveFile(context.Context, storage.FileInfo, string, string) error
-	}); ok && !f.pendingDirectory(parentKey(destination)) {
+	}); ok && f.deferProject == "" && !f.pendingDirectory(parentKey(destination)) {
+		if f.cloud != nil {
+			return f.directoryResult(mover.MoveFile(ctx, info, destination, revision))
+		}
 		if err := f.queue.reserveRename(source, destination); err != nil {
 			return fileStatus(err)
 		}
@@ -119,29 +190,18 @@ func (f *filesystem) Rename(from, to string) int {
 			return fileStatus(err)
 		}
 	}
-	if mover, ok := f.queue.remote.(copyMoveRemote); ok && mover.CanCopyMove(info.Size) &&
+	if f.queue == nil {
+		return -fuse.ENOTSUP
+	}
+	if mover, ok := f.queue.remote.(copyMoveRemote); f.deferProject == "" && ok && mover.CanCopyMove(info.Size) &&
 		!f.pendingDirectory(parentKey(destination)) {
-		err := f.moveByCopy(ctx, writeJob{Key: destination, Revision: revision, Source: source,
+		err := f.queue.moveByCopy(ctx, writeJob{Key: destination, Revision: revision, Source: source,
 			SourceRevision: info.Revision, Size: info.Size, Modified: info.LastModified})
 		if !errors.Is(err, storage.ErrNativeMoveUnsupported) || errors.Is(err, errJournalUnavailable) {
 			return fileStatus(err)
 		}
 	}
 	return fileStatus(f.stageRename(ctx, info, destination, revision))
-}
-
-// moveByCopy releases the mount lock only after the durable job reserves
-// both paths. Unrelated operations can continue during provider I/O.
-func (f *filesystem) moveByCopy(ctx context.Context, job writeJob) error {
-	unlocked := false
-	err := f.queue.moveByCopy(ctx, job, func() {
-		f.mutations.Unlock()
-		unlocked = true
-	})
-	if unlocked {
-		f.mutations.Lock()
-	}
-	return err
 }
 
 func (f *filesystem) stageRename(ctx context.Context, source storage.FileInfo, destination, revision string) error {
@@ -152,15 +212,14 @@ func (f *filesystem) stageRename(ctx context.Context, source storage.FileInfo, d
 	if err := f.queue.reserveRename(source.Key, destination); err != nil {
 		return f.queue.seal(body, err)
 	}
-	f.mutations.Unlock()
-	err = f.queue.seal(body, f.download(ctx, source, body))
-	f.mutations.Lock()
+	err = f.queue.withSpoolSize(body, source.Size, func() error { return f.download(ctx, source, body) })
+	err = f.queue.seal(body, err)
 	f.queue.releaseRename(source.Key, destination)
 	if err != nil {
 		return err
 	}
 	job := writeJob{Key: destination, Revision: revision, Source: source.Key, SourceRevision: source.Revision,
-		Body: filepath.Base(body.Name()), Size: source.Size, Modified: source.LastModified}
+		Body: filepath.Base(body.Name()), Symlink: source.Symlink, Size: source.Size, Modified: source.LastModified}
 	if err := f.queue.enqueue(job); err != nil {
 		if errors.Is(err, errJournalUnavailable) {
 			return fmt.Errorf("local rename data retained at %s: %w", body.Name(), err)

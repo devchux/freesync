@@ -25,11 +25,12 @@ type ManagedBackupToken struct {
 }
 
 type ManagedCommit struct {
-	Drive  string
-	Member string
-	ID     string
-	Path   string
-	Base   string
+	Drive             string
+	Member            string
+	ID                string
+	Path              string
+	Base              string
+	PublishedRevision string
 }
 
 type ManagedDrife struct {
@@ -96,6 +97,25 @@ type ManagedVersion struct {
 	Size     int64
 	Modified int64
 	Retired  int64
+}
+
+type ManagedWriteBlock struct {
+	SessionID      string
+	SequenceNumber int64
+	ByteOffset     int64
+	ByteLength     int64
+	ObjectKey      string
+}
+
+type ManagedWriteSession struct {
+	ID                string
+	Drive             string
+	Member            string
+	Path              string
+	BaseRevision      string
+	NextSequence      int64
+	ExpiresAt         int64
+	PublishedRevision string
 }
 
 type WriteQueueJob struct {

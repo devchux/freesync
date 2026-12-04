@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/devchux/freesync/internal/cache"
-	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/service"
 	"github.com/devchux/freesync/internal/storage"
 )
@@ -38,14 +37,6 @@ type fileTransfer struct {
 	cachePath string
 }
 
-var previewTypes = map[string]string{
-	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-	".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif",
-	".bmp": "image/bmp", ".ico": "image/x-icon", ".svg": "image/svg+xml",
-	".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
-	".mov": "video/quicktime", ".ogv": "video/ogg",
-}
-
 func (d *dashboardStorage) openFileAction(w http.ResponseWriter, r *http.Request) (fileAction, *service.Storage, string) {
 	var item fileAction
 	if !localJSON(w, r, &item) {
@@ -55,28 +46,25 @@ func (d *dashboardStorage) openFileAction(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Invalid file or folder path", http.StatusBadRequest)
 		return item, nil, ""
 	}
-	cfg, err := savedStorage(d.dir, item.ConnectionID, item.Passphrase)
+	store, cachePath, err := d.openSavedStorage(r.Context(), item.ConnectionID, item.Passphrase)
 	item.Passphrase = ""
 	if err == nil {
-		store, err := service.NewStorage(r.Context(), cfg.StorageConfig)
+		parent := path.Dir(item.Path)
+		if parent == "." {
+			parent = ""
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		entries, err := store.ReadDir(ctx, parent)
 		if err == nil {
-			parent := path.Dir(item.Path)
-			if parent == "." {
-				parent = ""
-			}
-			ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-			defer cancel()
-			entries, err := store.ReadDir(ctx, parent)
-			if err == nil {
-				for _, entry := range entries {
-					if entry.Name == path.Base(item.Path) && entry.Directory == item.Directory {
-						return item, store, config.StorageCachePath(d.dir, cfg.StorageConfig)
-					}
+			for _, entry := range entries {
+				if entry.Name == path.Base(item.Path) && entry.Directory == item.Directory {
+					return item, store, cachePath
 				}
 			}
-			http.Error(w, "Couldn’t find the file or folder", http.StatusNotFound)
-			return item, nil, ""
 		}
+		http.Error(w, "Couldn’t find the file or folder", http.StatusNotFound)
+		return item, nil, ""
 	}
 	http.Error(w, "Couldn’t open the storage connection", http.StatusUnprocessableEntity)
 	return item, nil, ""
@@ -95,6 +83,28 @@ func (d *dashboardStorage) deleteEntry(w http.ResponseWriter, r *http.Request) {
 	disk, _ := cache.OpenDisk(cachePath)
 	if disk != nil {
 		defer disk.Close()
+	}
+	if item.Directory {
+		directories := make(map[string]bool)
+		handled, err := store.DeleteBrowserTree(ctx, item.Path, func(key string) {
+			if disk == nil {
+				return
+			}
+			disk.DeleteMetadata("file:" + key)
+			for dir := key; dir != item.Path && !directories[dir]; dir = path.Dir(dir) {
+				disk.DeleteMetadata("dir:" + dir)
+				directories[dir] = true
+			}
+		})
+		if handled {
+			invalidateBrowserMetadata(disk, item.Path)
+			if err != nil {
+				http.Error(w, "Couldn’t finish deleting the item. Refresh the folder before retrying", http.StatusUnprocessableEntity)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 	err := walkStorage(ctx, store, item.Path, item.Directory, nil, func(key string, directory bool) error {
 		var err error
@@ -122,7 +132,7 @@ func (d *dashboardStorage) createTransfer(w http.ResponseWriter, r *http.Request
 	}
 	transfer := fileTransfer{store: store, item: item, cachePath: cachePath, until: time.Now().Add(time.Hour)}
 	if item.Preview {
-		transfer.mime = previewTypes[strings.ToLower(path.Ext(item.Path))]
+		transfer.mime = storage.PreviewContentType(item.Path)
 		if item.Directory || transfer.mime == "" {
 			http.Error(w, "Preview unavailable for this file type", http.StatusUnsupportedMediaType)
 			return
@@ -328,3 +338,30 @@ func (f *remoteFile) Seek(offset int64, whence int) (int64, error) {
 type readerFunc func([]byte) (int, error)
 
 func (read readerFunc) Read(p []byte) (int, error) { return read(p) }
+
+func (d *dashboardStorage) restoreTrash(w http.ResponseWriter, r *http.Request) {
+	d.fileMutations.Lock()
+	defer d.fileMutations.Unlock()
+	item, store, cachePath := d.openFileAction(w, r)
+	if store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	err := store.RestoreTrash(ctx, item.Path, item.Directory)
+	if disk, openErr := cache.OpenDisk(cachePath); openErr == nil {
+		invalidateBrowserMetadata(disk, item.Path)
+		invalidateBrowserMetadata(disk, path.Base(item.Path))
+		disk.Close()
+	}
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, fs.ErrInvalid):
+		http.Error(w, "Invalid Trash item", http.StatusBadRequest)
+	case errors.Is(err, fs.ErrExist), errors.Is(err, storage.ErrFileChanged):
+		http.Error(w, "The item changed or the storage root already contains that name", http.StatusConflict)
+	default:
+		http.Error(w, "Couldn’t finish restoring the item. Refresh Files and Trash before retrying", http.StatusUnprocessableEntity)
+	}
+}

@@ -62,8 +62,8 @@ export async function claimInviteLink(drive: string, token: string) {
 export type ManagedObject = { Key: string; Size: number; Created?: string; LastModified?: string };
 type ManagedDirectoryPage = { Objects: ManagedObject[]; Next: string };
 
-export async function loadManagedInventory(drive: string, signal: AbortSignal) {
-  const { data } = await api.get<ManagedObject[] | null>(driveURL(drive, "list"), { signal });
+export async function loadManagedInventory(drive: string, signal: AbortSignal, prefix?: string) {
+  const { data } = await api.get<ManagedObject[] | null>(driveURL(drive, "list"), { signal, params: { prefix } });
   return data ?? [];
 }
 

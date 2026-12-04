@@ -1,6 +1,7 @@
 import { MAX_PREVIEW_BYTES } from "@/utils/constants";
 
 export type FileEntry = { name: string; directory: boolean; size: number; created?: string; modified?: string };
+export type Selection = { entry: FileEntry; path: string };
 export type FileView = "grid" | "list";
 
 const fileNameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -45,4 +46,9 @@ export function folderSearch(path: string, view: FileView) {
   if (path) search.set("folder", path);
   if (view === "list") search.set("view", "list");
   return { search: search.toString() };
+}
+
+export function itemKind(entry: FileEntry) {
+  const extension = fileExtension(entry.name);
+  return entry.directory ? "Folder" : extension ? `${extension.toUpperCase()} file` : "File";
 }

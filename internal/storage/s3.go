@@ -75,6 +75,9 @@ func (s *S3) PutIfUnchanged(ctx context.Context, key, revision, commitID string,
 	in := &s3.PutObjectInput{Key: &key, Body: body}
 	if commitID != "" {
 		in.Metadata = map[string]string{commitMetadata: commitID}
+		if strings.HasPrefix(commitID, SymlinkPrefix) {
+			in.Metadata[symlinkMetadata] = "1"
+		}
 	}
 	if revision == "" {
 		in.IfNoneMatch = aws.String("*")
@@ -108,6 +111,9 @@ func (s *S3) PutIfUnchanged(ctx context.Context, key, revision, commitID string,
 
 func (s *S3) put(ctx context.Context, in *s3.PutObjectInput) error {
 	in.Bucket = &s.bucket
+	if s.nativeAWS {
+		in.ChecksumAlgorithm = types.ChecksumAlgorithmSha256
+	}
 	if _, err := s.client.PutObject(ctx, in); err != nil {
 		return fmt.Errorf("put S3 object %q: %w", aws.ToString(in.Key), err)
 	}
@@ -216,6 +222,24 @@ func (s *S3) ListDirectory(ctx context.Context, prefix string) ([]Object, error)
 	return s.list(ctx, prefix, aws.String("/"))
 }
 
+// DirectoryInfo uses a marker when one exists. For an implicit directory,
+// the first stored descendant provides an approximate modification time.
+func (s *S3) DirectoryInfo(ctx context.Context, prefix string) (FileInfo, error) {
+	page, err := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket:  aws.String(s.bucket),
+		Prefix:  aws.String(prefix),
+		MaxKeys: aws.Int32(1),
+	})
+	if err != nil {
+		return FileInfo{}, err
+	}
+	if len(page.Contents) == 0 {
+		return FileInfo{}, nil
+	}
+	object := page.Contents[0]
+	return FileInfo{Object: Object{Key: aws.ToString(object.Key), LastModified: aws.ToTime(object.LastModified)}}, nil
+}
+
 func (s *S3) list(ctx context.Context, prefix string, delimiter *string) ([]Object, error) {
 	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
 		Bucket:    aws.String(s.bucket),
@@ -233,9 +257,10 @@ func (s *S3) list(ctx context.Context, prefix string, delimiter *string) ([]Obje
 		}
 		for _, object := range page.Contents {
 			objects = append(objects, Object{
-				Key:          aws.ToString(object.Key),
-				Size:         aws.ToInt64(object.Size),
-				LastModified: aws.ToTime(object.LastModified),
+				Key:            aws.ToString(object.Key),
+				ListedRevision: aws.ToString(object.ETag),
+				Size:           aws.ToInt64(object.Size),
+				LastModified:   aws.ToTime(object.LastModified),
 			})
 		}
 	}
@@ -245,6 +270,26 @@ func (s *S3) list(ctx context.Context, prefix string, delimiter *string) ([]Obje
 // Delete removes the object at key.
 func (s *S3) Delete(ctx context.Context, key string) error {
 	return s.delete(ctx, key, nil)
+}
+
+// DeleteObjects deletes a batch of up to 1,000 objects.
+func (s *S3) DeleteObjects(ctx context.Context, objects []Object) error {
+	keys := make([]types.ObjectIdentifier, 0, len(objects))
+	for _, object := range objects {
+		keys = append(keys, types.ObjectIdentifier{Key: aws.String(object.Key)})
+	}
+	result, err := s.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+		Bucket: &s.bucket,
+		Delete: &types.Delete{Objects: keys, Quiet: aws.Bool(true)},
+	})
+	if err != nil {
+		return err
+	}
+	if len(result.Errors) != 0 {
+		first := result.Errors[0]
+		return fmt.Errorf("delete %q: %s: %s", aws.ToString(first.Key), aws.ToString(first.Code), aws.ToString(first.Message))
+	}
+	return nil
 }
 
 func (s *S3) DeleteIfUnchanged(ctx context.Context, key, revision string) error {

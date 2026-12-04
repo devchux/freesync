@@ -61,7 +61,7 @@ func (s *Server) directoryPage(ctx context.Context, drive, prefix, after string)
 			if name, _, isDir := strings.Cut(strings.TrimPrefix(row.Path, prefix), "/"); isDir {
 				key := prefix + name + "/"
 				if row.Path != key {
-					object = storage.Object{Key: key}
+					object = storage.Object{Key: key, LastModified: object.LastModified}
 				}
 			}
 			page.Objects = append(page.Objects, object)

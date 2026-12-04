@@ -251,6 +251,10 @@ func TestJournalFailureKeepsStagedBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer queue.close()
+	if _, _, err := queue.beginEdit("file"); err != nil {
+		t.Fatal(err)
+	}
+	defer queue.endEdit("file")
 	if err := queue.journal.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +443,7 @@ func TestWriteQueueResumesServerSideMoveAfterCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = queue.moveByCopy(ctx, writeJob{Key: "destination", Source: "source", SourceRevision: "base"}, nil)
+	err = queue.moveByCopy(ctx, writeJob{Key: "destination", Source: "source", SourceRevision: "base"})
 	job, ok := queue.pending("source")
 	queue.close()
 	if !errors.Is(err, offline) || !ok || !job.Copied {
@@ -488,7 +492,7 @@ func TestWriteQueueResumesDirectoryMoveAfterCopyingTree(t *testing.T) {
 		{Source: "source/", Destination: "destination/", Revision: "marker"},
 		{Source: "source/nested/file.txt", Destination: "destination/nested/file.txt", Revision: "base"},
 	}
-	err = queue.moveByCopy(ctx, writeJob{Key: "destination", Source: "source", Tree: tree}, nil)
+	err = queue.moveByCopy(ctx, writeJob{Key: "destination", Source: "source", Tree: tree})
 	job, ok := queue.pending("source/nested/file.txt")
 	queue.close()
 	if !errors.Is(err, offline) || !ok || job.TreeProgress != len(tree) || len(remote.files) != 4 {
@@ -509,5 +513,94 @@ func TestWriteQueueResumesDirectoryMoveAfterCopyingTree(t *testing.T) {
 	if len(remote.files) != 2 || remote.files["destination/nested/file.txt"].body != "contents" ||
 		remote.copyCalls != 2 || remote.finishCalls != 3 {
 		t.Fatalf("directory replay copied again or lost data: %v", remote.files)
+	}
+}
+
+func TestWriteQueueRetainsCorruptedSnapshotOnReplay(t *testing.T) {
+	dir := t.TempDir()
+	remote := &testRemote{files: make(map[string]testObject)}
+	queue, err := openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := stageTestWrite(t, queue, "file", "", "original")
+	if err := queue.enqueue(job); err != nil {
+		queue.close()
+		t.Fatal(err)
+	}
+	queued, _ := queue.pending(job.Key)
+	queue.close()
+
+	body := filepath.Join(dir, job.Body)
+	if err := os.WriteFile(body, []byte("modified"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	queue, err = openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	if err := queue.process(t.Context(), queued.ID); !errors.Is(err, storage.ErrIntegrity) {
+		t.Fatalf("replay returned %v, want a checksum error", err)
+	}
+	if remote.commits != 0 || !queue.jobs[queued.ID].Blocked {
+		t.Fatal("corrupted data reached the provider or the queue failed to block the job")
+	}
+	if _, err := os.Stat(body); err != nil {
+		t.Fatalf("staged snapshot was discarded: %v", err)
+	}
+}
+
+type testStagedMover struct{ *testCopyMover }
+
+func (*testStagedMover) CopyMove(context.Context, string, string, string, string, string, bool) error {
+	return storage.ErrNativeMoveUnsupported
+}
+
+func (r *testStagedMover) StageCopyMove(ctx context.Context, item storage.MoveObject, id string, replay bool, body io.ReadWriteSeeker) error {
+	source := r.files[item.Source]
+	if source.revision != item.Revision {
+		return storage.ErrFileChanged
+	}
+	if _, err := io.WriteString(body, source.body); err != nil {
+		return err
+	}
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return r.CommitWrite(ctx, item.Destination, item.DestinationRevision, id, replay, body)
+}
+
+func TestWriteQueueStagesDirectoryMoveWithoutServerCopy(t *testing.T) {
+	offline := errors.New("offline before delete")
+	remote := &testStagedMover{&testCopyMover{
+		testRemote: testRemote{files: map[string]testObject{
+			"source/nested/file.txt": {body: "contents", revision: "base"},
+		}},
+		finishErr: offline,
+	}}
+	dir := t.TempDir()
+	queue, err := openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := storage.MoveObject{Source: "source/nested/file.txt", Destination: "destination/nested/file.txt", Revision: "base"}
+	err = queue.moveByCopy(t.Context(), writeJob{Key: "destination", Source: "source", Tree: []storage.MoveObject{item}})
+	job, ok := queue.pending(item.Source)
+	queue.close()
+	if !errors.Is(err, offline) || !ok || job.TreeProgress != 1 || len(remote.files) != 2 {
+		t.Fatalf("staged move did not preserve both files before deleting: %+v, %v", job, err)
+	}
+	queue, err = openTestQueue(dir, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	remote.finishErr = nil
+	if err := queue.process(t.Context(), job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.files) != 1 || remote.files[item.Destination].body != "contents" || remote.commits != 1 {
+		t.Fatalf("staged move retried its completed upload or lost data: %+v", remote.files)
 	}
 }

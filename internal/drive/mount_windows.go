@@ -11,10 +11,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func Mount(store MountStorage, writes *WriteConfig, cacheConfig cache.Config) error {
-	return MountWithContext(context.Background(), store, writes, cacheConfig, nil)
-}
-
 const MountSupported = true
 
 // MountWithContext reports the mount location when the filesystem initializes.

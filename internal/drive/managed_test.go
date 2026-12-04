@@ -223,6 +223,247 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 	if err := reader.CommitWrite(ctx, "report.txt", "", "reader", false, strings.NewReader("denied")); !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("reader save: %v", err)
 	}
+	t.Run("Symlink", func(t *testing.T) {
+		const key, target = "dependency", "../packages/debug"
+		if err := reader.CreateSymlink(ctx, key, "reader-link", target); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("reader create symlink: %v", err)
+		}
+		if err := alice.CreateSymlink(ctx, key, "create-link", target); err != nil {
+			t.Fatal(err)
+		}
+		if err := alice.CreateSymlink(ctx, key, "duplicate-link", "another"); !errors.Is(err, fs.ErrExist) {
+			t.Fatalf("duplicate create: %v", err)
+		}
+		file, err := bob.Stat(ctx, key)
+		if err != nil || !file.Symlink || file.Size != int64(len(target)) {
+			t.Fatalf("stat symlink: %+v, %v", file, err)
+		}
+		body := make([]byte, file.Size)
+		if _, err := bob.ReadRange(ctx, file, 0, body); err != nil || string(body) != target {
+			t.Fatalf("read symlink: %q, %v", body, err)
+		}
+		entries, err := bob.ReadDir(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, entry := range entries {
+			found = found || entry.Name == key && entry.File.Symlink
+		}
+		if !found {
+			t.Fatalf("symlink missing from listing: %+v", entries)
+		}
+		if err := alice.CommitDelete(ctx, key, file.Revision); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("DeferredDirectoryAndSymlink", func(t *testing.T) {
+		const folder = "deferred-fixture"
+		if err := alice.MakeDirectory(ctx, folder); err != nil {
+			t.Fatal(err)
+		}
+		revision, err := alice.DirectoryRevision(ctx, folder)
+		if err != nil || revision == "" {
+			t.Fatalf("directory revision = %q, %v", revision, err)
+		}
+		if err := alice.RemoveDirectoryRevision(ctx, folder, "stale"); !errors.Is(err, storage.ErrFileChanged) {
+			t.Fatalf("stale directory removal = %v", err)
+		}
+		if err := alice.RemoveDirectoryRevision(ctx, folder, revision); err != nil {
+			t.Fatal(err)
+		}
+		const key = "deferred-link"
+		if err := alice.CommitWrite(ctx, key, "", "deferred-link-file", false, strings.NewReader("file")); err != nil {
+			t.Fatal(err)
+		}
+		file, err := alice.Stat(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := alice.CommitSymlink(ctx, key, file.Revision, "deferred-link-replacement", []byte("../dependency")); err != nil {
+			t.Fatal(err)
+		}
+		link, err := alice.Stat(ctx, key)
+		if err != nil || !link.Symlink {
+			t.Fatalf("staged link published as %+v, %v", link, err)
+		}
+		if err := alice.CommitDelete(ctx, key, link.Revision); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("DeferredQueuePreservesManagedRevision", func(t *testing.T) {
+		const key = "deferred-revision"
+		if err := alice.CommitWrite(ctx, key, "", "deferred-revision-original", false, strings.NewReader("original")); err != nil {
+			t.Fatal(err)
+		}
+		original, err := alice.Stat(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, err := openTestQueue(t.TempDir(), alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer q.close()
+		if err := q.configureDeferred(&DeferredRun{Automatic: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := q.beginEdit(key); err != nil {
+			t.Fatal(err)
+		}
+		draft, err := os.CreateTemp(t.TempDir(), "draft-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer draft.Close()
+		if _, err := draft.WriteString("local edit"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.save(key, original.Revision, "", draft); err != nil {
+			t.Fatal(err)
+		}
+		q.endEdit(key)
+		q.drain(ctx)
+		if current, err := alice.Stat(ctx, key); err != nil || current.Revision != original.Revision {
+			t.Fatalf("held write changed the managed file: %+v, %v", current, err)
+		}
+		if err := alice.CommitWrite(ctx, key, original.Revision, "deferred-revision-external", false, strings.NewReader("external")); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.authorizeSettled(time.Now().Add(uploadSettleDelay), nil); err != nil {
+			t.Fatal(err)
+		}
+		q.drain(ctx)
+		local, job, err := q.localFile(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer local.Close()
+		data, err := io.ReadAll(local)
+		if err != nil || !job.Blocked || string(data) != "local edit" {
+			t.Fatalf("conflict did not retain the staged write: %+v, %q, %v", job, data, err)
+		}
+		current, err := alice.Stat(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		remoteData := make([]byte, len("external"))
+		if n, err := alice.ReadRange(ctx, current, 0, remoteData); err != nil || n != len(remoteData) || string(remoteData) != "external" {
+			t.Fatalf("managed file overwritten after conflict: %q, %d, %v", remoteData, n, err)
+		}
+		if err := alice.CommitDelete(ctx, key, current.Revision); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("DeferredSuccessorUsesManagedCommitReceipt", func(t *testing.T) {
+		const key = "deferred-managed-successor"
+		q, err := openTestQueue(t.TempDir(), alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer q.close()
+		if err := q.configureDeferred(&DeferredRun{Automatic: true}); err != nil {
+			t.Fatal(err)
+		}
+		first := stageTestWrite(t, q, key, "", "first")
+		if err := q.record(first); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.authorizeSettled(time.Now().Add(uploadSettleDelay), nil); err != nil {
+			t.Fatal(err)
+		}
+		previous, observed, err := q.beginEdit(key)
+		if err != nil || observed.ID != first.ID {
+			t.Fatalf("reopen authorized snapshot: %+v, %v", observed, err)
+		}
+		previous.Close()
+		draft, err := os.CreateTemp(t.TempDir(), "draft-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer draft.Close()
+		if _, err := draft.WriteString("second"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.save(key, observed.Revision, observed.ID, draft); err != nil {
+			t.Fatal(err)
+		}
+		q.endEdit(key)
+		if err := q.process(ctx, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		confirmed, err := alice.CommitRevision(ctx, key, first.ID, false)
+		if err != nil || confirmed == "" {
+			t.Fatalf("managed commit receipt = %q, %v", confirmed, err)
+		}
+		if successor, exists := q.pending(key); !exists || successor.After != "" || successor.Revision != confirmed {
+			t.Fatalf("successor did not receive the managed revision: %+v", successor)
+		}
+		if err := q.authorizeSettled(time.Now().Add(uploadSettleDelay), nil); err != nil {
+			t.Fatal(err)
+		}
+		q.drain(ctx)
+		current, err := alice.Stat(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := alice.CommitRevision(ctx, key, first.ID, false); !errors.Is(err, storage.ErrFileChanged) {
+			t.Fatalf("superseded commit was incorrectly accepted: %v", err)
+		}
+		data := make([]byte, len("second"))
+		if n, err := alice.ReadRange(ctx, current, 0, data); err != nil || n != len(data) || string(data) != "second" {
+			t.Fatalf("managed successor = %q, %d, %v", data, n, err)
+		}
+		if err := alice.CommitDelete(ctx, key, current.Revision); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("Dashboard Trash", func(t *testing.T) {
+		const folder = ".Trashes/501/trashed"
+		const file = folder + "/clip.png"
+		if err := alice.CommitWrite(ctx, file, "", "trash-fixture", false, strings.NewReader("fixture")); err != nil {
+			t.Fatal(err)
+		}
+		preview := request(reader, http.MethodGet, "preview", url.Values{"path": {file}})
+		if data, err := io.ReadAll(preview); err != nil || string(data) != "fixture" {
+			t.Fatalf("Trash preview = %q, %v", data, err)
+		}
+		preview.Close()
+		params := url.Values{"path": {folder}, "directory": {"true"}}
+		if err := alice.MakeDirectory(ctx, "trashed"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := alice.Request(ctx, http.MethodPost, "trash-item", params, nil); !errors.Is(err, fs.ErrExist) && !errors.Is(err, storage.ErrFileChanged) {
+			t.Fatalf("restore over existing folder = %v", err)
+		}
+		if err := alice.RemoveDirectory(ctx, "trashed"); err != nil {
+			t.Fatal(err)
+		}
+		request(alice, http.MethodPost, "trash-item", params).Close()
+		if _, err := alice.Stat(ctx, "trashed/clip.png"); err != nil {
+			t.Fatal(err)
+		}
+		for _, parent := range []string{".Trashes", ".Trashes/501"} {
+			if err := alice.MakeDirectory(ctx, parent); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := alice.RenameDirectory(ctx, "trashed", folder); err != nil {
+			t.Fatal(err)
+		}
+		request(alice, http.MethodDelete, "trash-item", params).Close()
+		for _, parent := range []string{".Trashes/501", ".Trashes"} {
+			if err := alice.RemoveDirectory(ctx, parent); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := alice.Stat(ctx, file); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("permanently deleted file stat = %v", err)
+		}
+	})
+
 	const nested = "résumé/notes.txt"
 	if err := alice.CommitWrite(ctx, nested, "", "nested", false, strings.NewReader("nested")); err != nil {
 		t.Fatal(err)
@@ -385,6 +626,9 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 	}
 	beforeMove, err := alice.Stat(ctx, "rename-source/file.txt")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.MakeDirectory(ctx, "rename-dest"); err != nil {
 		t.Fatal(err)
 	}
 	if err := alice.RenameDirectory(ctx, "rename-source", "rename-dest"); err != nil {

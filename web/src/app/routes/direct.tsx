@@ -1,7 +1,7 @@
-import { RefreshCw } from "lucide-react";
+import { DashboardFileLinks, RouteLoadStatus } from "./shared";
 import { ROUTES, SETTINGS_LINKS } from "@/utils/constants";
 import { useState } from "react";
-import { ArrowLeft, ChevronDown, FolderOpen, HardDrive, Settings } from "lucide-react";
+import { ArrowLeft, ChevronDown, HardDrive, Settings } from "lucide-react";
 import {
   Navigate,
   Link,
@@ -14,15 +14,14 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { DashboardLayout } from "@/app/layouts/dashboard";
-import { OnboardingLayout } from "@/app/layouts/onboarding";
-import { Button } from "@/components/ui/button";
-import { StatusMessage } from "@/components/ui/status";
+
 import { useDirectConnections } from "@/features/dashboard/hooks/storage";
 import {
   AddStorageConnectionPage,
   StorageConnectionsPage,
   StorageFilesPage,
 } from "../pages/dashboard/connections";
+import { ActivityPage } from "../pages/dashboard/activity";
 import { FilesPage } from "../pages/dashboard/files";
 import { SettingsPage } from "../pages/dashboard/settings";
 import { StorageSetupPage } from "../pages/onboarding/setup";
@@ -51,28 +50,18 @@ export function DirectDashboardRoutes() {
     disclosure?.pathname === pathname ? disclosure.open : onSettings;
   const independent =
     currentSetting ||
-    [ROUTES.server, ROUTES.settings, ROUTES.addStorage].some((path) =>
+    [ROUTES.server, ROUTES.settings, ROUTES.addStorage, ROUTES.activity].some((path) =>
       matchPath(path, pathname),
     );
   if (!connections.data && !independent) {
     return (
-      <OnboardingLayout>
-        <StatusMessage
-          loading={connections.isPending}
-          error={connections.isError}
-          title={
-            connections.isError
-              ? "Couldn’t load storage connections"
-              : "Loading storage connections…"
-          }
-        />
-        {connections.isError && (
-          <Button className="mt-4" onClick={() => void connections.refetch()}>
-            <RefreshCw aria-hidden="true" data-icon="inline-start" />
-            Retry
-          </Button>
-        )}
-      </OnboardingLayout>
+      <RouteLoadStatus
+        loading={connections.isPending}
+        error={connections.isError}
+        loadingTitle="Loading storage connections…"
+        errorTitle="Couldn’t load storage connections"
+        retry={() => void connections.refetch()}
+      />
     );
   }
 
@@ -87,17 +76,14 @@ export function DirectDashboardRoutes() {
         ? "Files"
         : matchPath(ROUTES.addStorage, pathname)
           ? "Add a storage connection"
-          : "Storage");
+          : matchPath(ROUTES.trash, pathname) ? "Trash" : matchPath(ROUTES.activity, pathname) ? "Activity" : "Storage");
   const navigation = (
     <>
       <NavLink to={ROUTES.storage} className="dashboard-link">
         <HardDrive aria-hidden="true" className="size-4 shrink-0" />
         Storage
       </NavLink>
-      <NavLink to={ROUTES.files} className="dashboard-link">
-        <FolderOpen aria-hidden="true" className="size-4 shrink-0" />
-        Files
-      </NavLink>
+      <DashboardFileLinks />
       <div className="grid gap-1 max-md:basis-full">
         <div className="flex rounded-lg">
           <NavLink
@@ -196,7 +182,9 @@ export function DirectDashboardRoutes() {
           path={ROUTES.storage}
           element={<StorageConnectionsPage connections={savedConnections} />}
         />
-        <Route path={ROUTES.files} element={<FilesPage connections={savedConnections} />} />
+        <Route path={ROUTES.activity} element={<ActivityPage />} />
+        <Route path={ROUTES.files} element={<FilesPage key="files" connections={savedConnections} />} />
+        <Route path={ROUTES.trash} element={<FilesPage key="trash" trash connections={savedConnections} />} />
         <Route path={ROUTES.settings} element={<SettingsPage />} />
         <Route
           path={ROUTES.storageFiles}

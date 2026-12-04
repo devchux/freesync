@@ -13,7 +13,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
-import { STORAGE_PROVIDERS, type StorageSetupValues } from "@/utils/constants";
+import { STORAGE_PROVIDERS, type StorageSetupValues } from "@/features/dashboard/lib/storage-providers";
 import { readStorageSettings, validateStorageField } from "@/features/dashboard/lib/storage";
 import { useSaveConnection } from "../hooks/storage";
 

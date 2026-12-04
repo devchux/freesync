@@ -116,17 +116,31 @@ Connect an S3 bucket or Azure Blob container with `freesync drive setup`, then u
 freesync drive mount --write
 ```
 
-On macOS or Linux, `make mount-write` builds and runs the same command. For Azure or S3, the connection needs permission to list, read, write, and delete files. SFTP and Cloudinary currently use read-only mounts.
+On macOS or Linux, `make mount-write` builds and runs the same command. For Azure or S3, the connection needs permission to list, read, write, and delete files. SFTP and Cloudinary currently use read-only mounts. Writable S3, Azure Blob, and self-hosted managed mounts support symbolic links. Relative targets are stored as written and resolve from the directory containing the link. For managed drives, update both the server and the mount client to use this feature.
 
 FreeSync stores queue metadata in the database selected by `freesync setup`. SQLite, PostgreSQL, and MySQL all work. A drive-only setup without saved database settings uses the default SQLite database. Staged file contents stay on the machine that edited them, even with a shared database.
 
-FreeSync resumes queued operations when you remount the same storage connection using the same database. Let pending operations finish before switching databases. If the database becomes unavailable while recording a change, FreeSync keeps the local data. Restore the database connection and remount to reconcile the queue. A successful save means FreeSync accepted the local change. It can take longer for the upload to reach storage. If the remote file changes before a queued save commits, FreeSync keeps the local copy and prints its location. Pending files and conflicts live under `freesync/writes` in your OS configuration directory. Keep this directory while uploads are pending. FreeSync does not enable cloud versioning.
+FreeSync resumes queued operations when you remount the same storage connection using the same database. Let pending operations finish before switching databases. If the database becomes unavailable while recording a change, FreeSync keeps the local data. Restore the database connection and remount to reconcile the queue. A successful save means FreeSync accepted the local change. FreeSync also attempts a local checkpoint of changed files that are still open about every 15 seconds. After an interrupted mount, download recovered drafts from the dashboard's **Activity** page or use the local spool paths printed by the mount. Recovered drafts never upload automatically. Once an app successfully saves or closes a file, FreeSync retires the checkpoint for that edit. Checkpoints share the write spool's disk budget. The CLI accepts `--write-spool-bytes` for both direct and managed mounts. It can take longer for the upload to reach storage. If the remote file changes before a queued save commits, FreeSync keeps the local copy and prints its location. Pending files and conflicts live under `freesync/writes` in your OS configuration directory. Keep this directory while uploads are pending. FreeSync does not enable cloud versioning.
 
-Direct writable mounts can move files and folders within supported S3 and Azure storage without routing file contents through the mount. S3 Express supports atomic file rename, and Azure Data Lake accounts with a hierarchical namespace support native path rename. On flat object stores, folder moves copy the planned objects before deleting sources and can resume from the local write journal. Other clients can observe intermediate keys. A direct folder move requires an unused destination.
+S3 Express supports atomic file rename, and Azure Data Lake accounts with a hierarchical namespace support native path rename. On flat object stores, FreeSync copies the planned objects before deleting sources and can resume from the local write journal. When server-side copy is unavailable, it stages one file at a time on local disk and uploads it to the destination. Other clients can observe intermediate keys. Directory renames can replace an explicit empty directory.
 
 For a custom S3 endpoint, set `conditionalCopyMoves` to `true` in the S3 section of `storage.json` only if the endpoint enforces source copy conditions, destination conditions on copy and multipart completion, and conditional deletion. Support for the S3 API alone does not establish these guarantees.
 
 S3 conditional saves use up to four concurrent parts for uploads starting at 64 MiB. Small edits to existing S3 and Azure block blobs can copy unchanged ranges at the provider and publish against the original revision. Configure an S3 lifecycle rule to abort incomplete multipart uploads left behind if a client exits before it can clean up. [S3 upload limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/upload-objects.html)
+
+## Deferred writable mounts
+
+Writable direct and managed mounts use automatic deferred sync, including self-hosted managed drives. From the CLI, use `freesync drive mount --write`. From a managed dashboard, **Mount on this computer** preselects editing for drives you can write to. Open projects and files in your usual apps. FreeSync uploads closed changes after a short settling period, while open files and changes to other paths can continue. The dashboard shows whether cloud sync is pending, uploading, complete, or needs attention.
+
+From a project folder on a writable drive mounted through the local dashboard, run `freesync run -- pnpm install`. The command runs in your terminal, where you can see its output and answer prompts as usual. FreeSync pauses new uploads from the mount while tracked commands run. You can keep editing, moving, and deleting files locally. Once the last command exits, FreeSync queues eligible closed changes for upload together. Changes related to a failed command stay local until a successful retry. Uploads already in flight can finish. For a custom dashboard port, pass `--port PORT` before `--`.
+
+Edits, deletes, and renames on a deferred mount can continue while an older snapshot uploads. The local view updates when the change is journaled. Dependent changes publish against the preceding commit’s verified cloud revision. Update self-hosted servers and mount clients together so managed drives can verify those commits.
+
+Open **Activity** to check sync status and download recovered drafts. The managed dashboard links to the local Activity table on the computer running the mount. If the drive has recorded operations, you can also stop running ones, restart failed or stopped ones, or delete records once their staged changes are resolved.
+
+Use `freesync drive mount --hold` for manual publication. If you have pending uploads from a legacy writable mount, drain that queue with `freesync drive mount --immediate` before using deferred sync.
+
+Remount in the same mode to recover staged changes. Use `--hold` to resume a mount created by an older version where `--deferred` required manual publication. Paths involved in publication may be busy until their queued operations finish. Changes in a batch commit individually, so other clients can see a partial batch on either backend.
 
 ## Mount cache, refresh, and upload status
 
@@ -143,6 +157,10 @@ The in-memory data cache defaults to 30 seconds and the directory and file metad
 In the terminal running the mount, type `refresh` and press Enter to clear both caches. Refresh or reopen the directory in your file manager to fetch the current listing. Reopen an already open file to read a new remote revision.
 
 On writable mounts, the terminal reports uploads as pending, uploading, committed, conflicted, or pending retry. A committed message means the provider operation completed and FreeSync recorded completion. If an upload conflicts, the terminal also prints where the staged copy was retained.
+
+Type `status` in the mount terminal to see open writers, queued and blocked writes, and cumulative remote directory request timings. On a writable mount, type `wait-sync` after your application finishes to wait until the mount reports `synced` or `needs attention`. Wait for writable handles to close before expecting `synced`. The result describes this mount at the time it was checked.
+
+Direct writable CLI mounts default to an 8 GiB write spool budget. Set `--write-spool-bytes` to change it, or pass `0` to disable the budget. The budget covers logical file payload bytes in open drafts, queued uploads, retained edits, and move scratch files. The database and read cache have separate storage usage. Writes that cannot reserve space fail with a disk-full error. Confirmed uploads free their staged data, while conflicts and retained edits continue to count until removed and the drive is remounted.
 
 Managed mounts negotiate chunks for full-file uploads over 2 MiB when the server supports it. A replacement can reuse chunks from the current revision of the destination file. The mount reports bytes sent and total payload bytes at roughly 10% intervals. For a negotiated upload, those counts cover the missing chunks. Wait for `committed` to confirm the new revision is published.
 
@@ -166,7 +184,7 @@ Bob must sign up before Alice invites him. FreeSync prompts for the password in 
 
 Email addresses identify accounts on this server. The server does not send email verification messages or invitations. In the shared-drive dashboard, owners can create a single-use invite link for a specific email address and send it themselves. The recipient can create an account before accepting. Links expire after seven days and are not carried into a restored server.
 
-Writable managed mounts can create and remove empty directories and rename directory trees to unused paths. A rename moves current files in a single metadata transaction. Retained versions stay at their original paths.
+Writable managed mounts can create and remove empty directories and rename directory trees to unused paths or over empty directories. A rename moves current files in a single metadata transaction. Retained versions stay at their original paths.
 
 The mount reports pending, committed, and conflicted saves in its terminal. If two users edit the same revision, the first commit becomes the current file and FreeSync prints the location of the other user's staged copy. Copy that staged file before resolving the conflict. The server checks revisions inside the publication transaction with file history off. Separate drives can publish concurrently.
 

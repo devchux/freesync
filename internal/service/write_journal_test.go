@@ -61,7 +61,15 @@ func testWriteJournal(t *testing.T, cfg database.Config) {
 	if records, err := journal.List(ctx); err != nil || len(records) != 1 || records[0] != record {
 		t.Fatalf("queue records = %v, error %v", records, err)
 	}
-	if err := journal.Delete(ctx, record.ID); err != nil {
+	successor := WriteRecord{ID: "successor", Payload: `{"revision":"confirmed-cloud-revision"}`}
+	defer journal.Delete(ctx, successor.ID)
+	if err := journal.SaveBatch(ctx, []WriteRecord{successor}, []string{record.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if records, err := journal.List(ctx); err != nil || len(records) != 1 || records[0] != successor {
+		t.Fatalf("atomic predecessor replacement = %v, %v", records, err)
+	}
+	if err := journal.Delete(ctx, successor.ID); err != nil {
 		t.Fatal(err)
 	}
 	if records, err := journal.List(ctx); err != nil || len(records) != 0 {

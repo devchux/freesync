@@ -1,9 +1,9 @@
 package route
 
 import (
-	"encoding/json"
 	"net/http"
 
+	"github.com/devchux/freesync/internal/httpapi"
 	"github.com/devchux/freesync/web"
 )
 
@@ -19,9 +19,8 @@ func Dashboard(mode Mode, api http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	if dashboard := web.Assets(); dashboard != nil {
 		mux.HandleFunc("GET /api/dashboard/mode", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
-			_ = json.NewEncoder(w).Encode(struct {
+			_ = httpapi.WriteJSON(w, http.StatusOK, struct {
 				Mode Mode `json:"mode"`
 			}{Mode: mode})
 		})
@@ -30,7 +29,7 @@ func Dashboard(mode Mode, api http.Handler) http.Handler {
 		if mode == DirectStorage {
 			paths = []string{"/welcome", "/server", "/setup", "/connections", "/connections/new", "/connections/{connection}/files", "/settings", "/settings/sharing", "/settings/restore-backup", "/settings/open-server", "/settings/mount-drive", "/host"}
 		}
-		paths = append(paths, "/files")
+		paths = append(paths, "/files", "/activity", "/trash")
 		if mode == ManagedDrives {
 			paths = append(paths, "/settings")
 		}

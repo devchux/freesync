@@ -32,6 +32,12 @@ func Run(port int) error {
 		return err
 	}
 
+	mountResume := make(chan struct{})
+	go func() {
+		defer close(mountResume)
+		storage.resumeDirectMount()
+	}()
+	defer func() { stop(); <-mountResume }()
 	resume := make(chan struct{})
 	go func() {
 		defer close(resume)
@@ -59,7 +65,7 @@ func Run(port int) error {
 }
 
 func localServices(ctx context.Context, dir string) (*dashboardStorage, *localHost) {
-	storage := &dashboardStorage{ctx: ctx, dir: dir, status: dashboardMountStatus{State: "idle", Supported: drive.MountSupported}}
+	storage := &dashboardStorage{ctx: ctx, dir: dir, mountState: mountState{status: dashboardMountStatus{State: "idle", Supported: drive.MountSupported}}}
 	if drive.MountSupported {
 		storage.mountDrive = drive.MountWithContext
 	}
@@ -68,10 +74,29 @@ func localServices(ctx context.Context, dir string) (*dashboardStorage, *localHo
 }
 
 func localRoutes(storage *dashboardStorage, host *localHost) http.Handler {
-	api := route.Direct(storage.provider, storage.connections, storage.save, storage.test, storage.mount, storage.mountStatus, storage.browse, storage.previewFile, storage.uploadFile, storage.createFolder, storage.deleteEntry, storage.createTransfer, storage.serveTransfer)
+	api := route.Direct(route.DirectHandlers{
+		Provider:       storage.provider,
+		Connections:    storage.connections,
+		Save:           storage.save,
+		Test:           storage.test,
+		Mount:          storage.mount,
+		MountStatus:    storage.mountStatus,
+		Browse:         storage.browse,
+		PreviewFile:    storage.previewFile,
+		UploadFile:     storage.uploadFile,
+		CreateFolder:   storage.createFolder,
+		DeleteEntry:    storage.deleteEntry,
+		CreateTransfer: storage.createTransfer,
+		ServeTransfer:  storage.serveTransfer,
+	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/direct/catalog", storage.catalog)
+	mux.HandleFunc("POST /api/direct/files/restore-trash", storage.restoreTrash)
 	mux.HandleFunc("POST /api/direct/connections/{connection}/inventory", storage.connectionInventory)
+	mux.HandleFunc("GET /api/local/activity", storage.activity)
+	mux.HandleFunc("GET /api/local/activity/drafts/{id}", storage.downloadRecoveredDraft)
+	mux.HandleFunc("POST /api/local/activity", storage.startActivity)
+	mux.HandleFunc("POST /api/local/activity/{id}/{action}", storage.changeActivity)
 	mux.Handle("/", api)
 	return route.Local(mux, route.LocalHandlers{
 		HostStatus: host.snapshot, StartHost: host.start, StopHost: host.stop,

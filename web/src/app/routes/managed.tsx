@@ -1,6 +1,6 @@
-import { RefreshCw } from "lucide-react";
+import { DashboardFileLinks, RouteLoadStatus } from "./shared";
 import { ROUTES } from "@/utils/constants";
-import { FolderOpen, Layers3, LogOut, Settings } from "lucide-react";
+import { Layers3, LogOut, Settings } from "lucide-react";
 import { Navigate, NavLink, Route, Routes, Outlet, useLocation } from "react-router-dom";
 import { useManagedDrives } from "@/features/dashboard/hooks/drives";
 import { Button } from "@/components/ui/button";
@@ -11,10 +11,11 @@ import { DashboardLayout } from "../layouts/dashboard";
 import { FilesPage } from "../pages/dashboard/files";
 import { VersionHistorySettings } from "@/features/dashboard/components/version-history";
 import { ManagedDrivesPage } from "../pages/dashboard/drives";
-import { OnboardingLayout } from "../layouts/onboarding";
+
 import { InvitePage } from "../pages/onboarding/invite";
 import { LoginPage } from "../pages/onboarding/login";
 import { AuthorizeMountPage } from "../pages/onboarding/authorize";
+import { localDashboardURL } from "@/utils/urls";
 import { SignupPage } from "../pages/onboarding/signup";
 
 export function ManagedDashboardRoutes() {
@@ -34,23 +35,13 @@ export function ManagedDashboardRoutes() {
 
   if (inventory.state === "loading" || inventory.state === "error") {
     return (
-      <OnboardingLayout>
-        <StatusMessage
-          loading={inventory.state === "loading"}
-          error={inventory.state === "error"}
-          title={
-            inventory.state === "error"
-              ? "Couldn’t check your FreeSync session"
-              : "Checking your FreeSync session…"
-          }
-        />
-        {inventory.state === "error" && (
-          <Button className="mt-4" onClick={() => void refresh()}>
-            <RefreshCw aria-hidden="true" data-icon="inline-start" />
-            Retry
-          </Button>
-        )}
-      </OnboardingLayout>
+      <RouteLoadStatus
+        loading={inventory.state === "loading"}
+        error={inventory.state === "error"}
+        loadingTitle="Checking your FreeSync session…"
+        errorTitle="Couldn’t check your FreeSync session"
+        retry={() => void refresh()}
+      />
     );
   }
 
@@ -78,12 +69,18 @@ export function ManagedDashboardRoutes() {
   }
 
   const rows = inventory.state === "ready" ? inventory.rows : [];
+  const availableDrives = rows.filter((drive) => !drive.pending);
+  const drives = availableDrives.map((drive) => drive.name).sort();
+  const writableDrives = availableDrives
+    .filter((drive) => drive.access !== "Read only")
+    .map((drive) => drive.name);
+
   return (
     <Routes>
       <Route
         element={
           <DashboardLayout
-            title={pathname === ROUTES.files ? "Files" : pathname === ROUTES.settings ? "Settings" : "Shared drives"}
+            title={pathname === ROUTES.files ? "Files" : pathname === ROUTES.trash ? "Trash" : pathname === ROUTES.activity ? "Activity" : pathname === ROUTES.settings ? "Settings" : "Shared drives"}
             sidebarFooter={
               <Button
                 variant="ghost"
@@ -101,10 +98,7 @@ export function ManagedDashboardRoutes() {
                   <Layers3 aria-hidden="true" className="size-4 shrink-0" />
                   Shared drives
                 </NavLink>
-                <NavLink to={ROUTES.files} className="dashboard-link">
-                  <FolderOpen aria-hidden="true" className="size-4 shrink-0" />
-                  Files
-                </NavLink>
+                <DashboardFileLinks />
                 <NavLink to={ROUTES.settings} className="dashboard-link">
                   <Settings aria-hidden="true" className="size-4 shrink-0" />
                   Settings
@@ -117,10 +111,19 @@ export function ManagedDashboardRoutes() {
         }
       >
         <Route index element={<ManagedDrivesPage />} />
-        <Route path={ROUTES.files} element={<FilesPage
-          drives={rows.filter((drive) => !drive.pending).map((drive) => drive.name).sort()}
-          writableDrives={rows.filter((drive) => !drive.pending && drive.access !== "Read only").map((drive) => drive.name)}
+        <Route path={ROUTES.files} element={<FilesPage key="files"
+          drives={drives}
+          writableDrives={writableDrives}
         />} />
+        <Route path={ROUTES.trash} element={<FilesPage key="trash" trash
+          drives={drives}
+          writableDrives={writableDrives}
+        />} />
+        <Route path={ROUTES.activity} element={
+          <StatusMessage title="Mount activity on this computer">
+            <a className="underline" href={localDashboardURL(ROUTES.activity).href}>Open local Activity</a>
+          </StatusMessage>
+        } />
         <Route path={ROUTES.settings} element={<VersionHistorySettings drives={rows.filter((drive) => drive.owner).map((drive) => drive.name)} />} />
       </Route>
       <Route path={`${ROUTES.invite}/:drive`} element={<InvitePage />} />

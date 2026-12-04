@@ -1,6 +1,6 @@
 import { ArrowRight } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -11,7 +11,7 @@ import { apiErrorMessage } from "@/utils/errors";
 import { mountIsActive } from "@/features/dashboard/lib/storage";
 import { MountActivity } from "@/features/dashboard/components/mount-activity";
 import { MountRequirements } from "@/features/dashboard/components/requirements";
-import { useMountStatus } from "@/features/dashboard/hooks/storage";
+import { useMountStatus } from "@/features/dashboard/hooks/mount";
 
 export function SharedMountPage() {
   const [params] = useSearchParams();
@@ -88,6 +88,9 @@ export function SharedMountPage() {
         </p>
       )}
       <MountActivity status={status.data} />
+      {status.data?.state === "mounted" && status.data.writable && (
+        <Link className="text-sm underline" to={ROUTES.activity}>View sync activity</Link>
+      )}
       {status.isError && (
         <StatusMessage error title="Couldn’t check mount status">
           FreeSync will retry automatically.
@@ -120,8 +123,7 @@ export function SharedMountPage() {
             />
           </Field>
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" name="writable" /> Allow editing from this
-            computer
+            <input type="checkbox" name="writable" defaultChecked={params.get("write") === "true"} /> Enable editing and automatic sync
           </label>
           <Button className="justify-self-start" type="submit">
             <ArrowRight aria-hidden="true" data-icon="inline-start" />

@@ -63,7 +63,7 @@ func (s *S3) Stat(ctx context.Context, key string) (FileInfo, error) {
 		}
 		return FileInfo{}, fmt.Errorf("stat S3 object %q: %w", key, err)
 	}
-	return FileInfo{Object: Object{Key: key, Size: aws.ToInt64(out.ContentLength), LastModified: aws.ToTime(out.LastModified)}, Revision: aws.ToString(out.ETag), CommitID: out.Metadata[commitMetadata]}, nil
+	return FileInfo{Object: Object{Key: key, Symlink: out.Metadata[symlinkMetadata] == "1", Size: aws.ToInt64(out.ContentLength), LastModified: aws.ToTime(out.LastModified)}, Revision: aws.ToString(out.ETag), CommitID: out.Metadata[commitMetadata]}, nil
 }
 
 func (s *S3) ReadRange(ctx context.Context, file FileInfo, offset int64, buffer []byte) (int, error) {
@@ -91,7 +91,7 @@ func (a *AzureBlob) Stat(ctx context.Context, key string) (FileInfo, error) {
 	if err != nil {
 		return FileInfo{}, fmt.Errorf("stat Azure blob %q: %w", key, err)
 	}
-	file := FileInfo{Object: Object{Key: key}}
+	file := FileInfo{Object: Object{Key: key, Created: out.CreationTime}}
 	if out.ContentLength != nil {
 		file.Size = *out.ContentLength
 	}
@@ -104,6 +104,9 @@ func (a *AzureBlob) Stat(ctx context.Context, key string) (FileInfo, error) {
 	for key, value := range out.Metadata {
 		if strings.EqualFold(key, commitMetadata) && value != nil {
 			file.CommitID = *value
+		}
+		if strings.EqualFold(key, symlinkMetadata) && value != nil {
+			file.Symlink = *value == "1"
 		}
 	}
 	return file, nil

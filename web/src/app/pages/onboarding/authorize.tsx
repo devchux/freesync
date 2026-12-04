@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { FieldError } from "@/components/ui/field";
 import { SignInForm } from "@/features/auth";
 import { api } from "@/lib/axios";
+import { rememberLocalDashboard } from "@/utils/urls";
 
 export function AuthorizeMountPage({ signedIn, onSignIn }: { signedIn: boolean; onSignIn: () => void }) {
   const [params] = useSearchParams();
@@ -28,6 +29,7 @@ export function AuthorizeMountPage({ signedIn, onSignIn }: { signedIn: boolean; 
     setError("");
     try {
       const { data } = await api.post<{ code: string }>(`${AUTH_API}/mount/approve`, { drive, challenge, writable });
+      rememberLocalDashboard(callback);
       callback.hash = new URLSearchParams({ code: data.code, state }).toString();
       window.location.replace(callback.href);
     } catch {

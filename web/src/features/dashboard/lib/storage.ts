@@ -1,5 +1,5 @@
 import type { MountStatus } from "@/features/dashboard/types";
-import type { Provider, StorageFieldName, StorageProviderField, StorageSetupValues } from "@/utils/constants";
+import type { Provider, StorageFieldName, StorageProviderField, StorageSetupValues } from "@/features/dashboard/lib/storage-providers";
 
 export function validateStorageField(field: StorageProviderField, value?: string) {
   const text = value?.trim() ?? "";

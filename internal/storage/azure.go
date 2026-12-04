@@ -69,8 +69,17 @@ func (a *AzureBlob) PutIfUnchanged(ctx context.Context, key, revision, commitID 
 	}
 	if commitID != "" {
 		opts.Metadata = map[string]*string{commitMetadata: &commitID}
+		if strings.HasPrefix(commitID, SymlinkPrefix) {
+			marker := "1"
+			opts.Metadata[symlinkMetadata] = &marker
+		}
 	}
-	err := a.put(ctx, key, body, opts)
+	var err error
+	if _, durable := ctx.Value(uploadCheckpointKey{}).(uploadCheckpoint); durable && commitID != "" {
+		err = a.putResumable(ctx, key, commitID, body, opts)
+	} else {
+		err = a.put(ctx, key, body, opts)
+	}
 	if bloberror.HasCode(err, bloberror.ConditionNotMet, bloberror.BlobAlreadyExists) ||
 		(revision != "" && bloberror.HasCode(err, bloberror.BlobNotFound)) {
 		return errors.Join(ErrFileChanged, err)
@@ -181,6 +190,10 @@ func azureCopyConflict(err error) error {
 }
 
 func (a *AzureBlob) put(ctx context.Context, key string, body io.ReadSeeker, opts *azblob.UploadStreamOptions) error {
+	if opts == nil {
+		opts = &azblob.UploadStreamOptions{}
+	}
+	opts.TransactionalValidation = blob.TransferValidationTypeComputeCRC64()
 	if _, err := a.client.UploadStream(ctx, a.container, key, body, opts); err != nil {
 		return fmt.Errorf("put Azure blob %q: %w", key, err)
 	}
@@ -250,12 +263,16 @@ func appendAzureObjects(objects []Object, blobs []*container.BlobItem) ([]Object
 		}
 		object := Object{Key: *blob.Name}
 		if blob.Properties != nil {
+			if blob.Properties.ETag != nil {
+				object.ListedRevision = string(*blob.Properties.ETag)
+			}
 			if blob.Properties.ResourceType != nil && *blob.Properties.ResourceType == "directory" {
 				object.Key = strings.TrimSuffix(object.Key, "/") + "/"
 			}
 			if blob.Properties.ContentLength != nil {
 				object.Size = *blob.Properties.ContentLength
 			}
+			object.Created = blob.Properties.CreationTime
 			if blob.Properties.LastModified != nil {
 				object.LastModified = *blob.Properties.LastModified
 			}

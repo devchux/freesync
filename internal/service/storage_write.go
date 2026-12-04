@@ -119,6 +119,12 @@ type queuedWriter interface {
 	DeleteIfUnchanged(context.Context, string, string) error
 }
 
+// DirectMountDeletes reports whether mounted deletes can commit to the bucket.
+func (s *Storage) DirectMountDeletes() bool {
+	_, ok := s.backend.(*storage.S3)
+	return ok
+}
+
 func (s *Storage) WritableMount() bool {
 	_, ok := s.backend.(queuedWriter)
 	return ok
@@ -182,22 +188,75 @@ func (s *Storage) CanCopyMove(size int64) bool {
 }
 
 func (s *Storage) CopyMove(ctx context.Context, source, sourceRevision, destination, revision, id string, replay bool) error {
+	if replay {
+		if file, err := s.Stat(ctx, destination); err == nil && moveCommitted(file, id) {
+			return nil
+		}
+	}
 	mover, ok := s.backend.(copyMover)
 	if !ok {
 		return storage.ErrNativeMoveUnsupported
 	}
-	if replay && s.hasCommit(ctx, destination, id) {
-		return nil
-	}
 	return mover.CopyMove(ctx, source, sourceRevision, destination, revision, id)
 }
 
+// StageCopyMove copies an observed revision through a seekable scratch file
+// when the provider cannot copy it directly.
+func (s *Storage) StageCopyMove(ctx context.Context, item storage.MoveObject, id string, replay bool, body io.ReadWriteSeeker) error {
+	if replay {
+		destination, err := s.Stat(ctx, item.Destination)
+		if err == nil && moveCommitted(destination, id) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	source, err := s.Stat(ctx, item.Source)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && source.Revision != item.Revision {
+		return storage.ErrFileChanged
+	}
+	if err != nil {
+		return err
+	}
+	if source.Symlink {
+		id = storage.SymlinkPrefix + id
+	}
+	if source.Size < 0 {
+		return fs.ErrInvalid
+	}
+	buffer := make([]byte, min(source.Size, 4<<20))
+	for offset := int64(0); offset < source.Size; {
+		n, err := s.ReadRange(ctx, source, offset, buffer)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrUnexpectedEOF
+		}
+		if written, err := body.Write(buffer[:n]); err != nil {
+			return err
+		} else if written != n {
+			return io.ErrShortWrite
+		}
+		offset += int64(n)
+	}
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return s.CommitWrite(ctx, item.Destination, item.DestinationRevision, id, replay, body)
+}
+
+func moveCommitted(file storage.FileInfo, id string) bool {
+	return file.CommitID == id || (file.Symlink && file.CommitID == storage.SymlinkPrefix+id)
+}
+
 func (s *Storage) FinishCopyMove(ctx context.Context, source, sourceRevision, destination, id string) error {
-	if !s.CanCopyMove(0) {
+	if !s.WritableMount() {
 		return fs.ErrPermission
 	}
 	file, err := s.Stat(ctx, destination)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && file.CommitID != id {
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !moveCommitted(file, id) {
 		return storage.ErrFileChanged
 	}
 	if err != nil {
@@ -235,4 +294,23 @@ func (s *Storage) CommitPatch(ctx context.Context, key, revision, id string, pat
 		return nil
 	}
 	return err
+}
+
+// CommitBufferedFile conditionally publishes bytes using a provider's existing
+// write adapter and resolves the exact revision using its commit receipt.
+func (s *Storage) CommitBufferedFile(ctx context.Context, key, revision, id string, body io.ReadSeeker, replay bool) (string, error) {
+	if err := s.CommitWrite(ctx, key, revision, id, replay, body); err != nil {
+		return "", err
+	}
+	info, err := s.Stat(ctx, key)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", storage.ErrFileChanged
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.CommitID != id || info.Revision == "" || info.Revision == "*" {
+		return "", storage.ErrFileChanged
+	}
+	return info.Revision, nil
 }

@@ -9,6 +9,7 @@ sql:
       - internal/database/queries/write_queue_upsert.sql
       - internal/database/queries/managed.sql
       - internal/database/queries/managed_history.sql
+      - internal/database/queries/managed_write_sessions.sql
       - internal/database/queries/managed_paths.sql
     gen:
       go:
@@ -23,6 +24,7 @@ sql:
       - internal/database/queries/write_queue_upsert.sql
       - internal/database/queries/managed.sql
       - internal/database/queries/managed_history.sql
+      - internal/database/queries/managed_write_sessions.sql
       - internal/database/queries/managed_paths_postgres.sql
     gen:
       go:
@@ -37,6 +39,7 @@ sql:
       - internal/database/queries/write_queue_upsert_mysql.sql
       - internal/database/queries/managed.sql
       - internal/database/queries/managed_history.sql
+      - internal/database/queries/managed_write_sessions.sql
       - internal/database/queries/managed_paths_mysql.sql
     gen:
       go:

@@ -1,13 +1,15 @@
-import { ArrowUp, ChevronDown, Folder, RefreshCw } from "lucide-react";
+import { ArrowUp, ChevronDown, Folder, History, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { StatusMessage } from "@/components/ui/status";
 import { driveURL } from "@/utils/urls";
+import { FileVersionsDialog } from "./file-versions";
 import { ViewInfo } from "./file-info";
 import { loadManagedDirectory, managedItem } from "../api/drives";
 
-export function ManagedFiles({ drive }: { drive: string }) {
+export function ManagedFiles({ drive, writable }: { drive: string; writable: boolean }) {
+  const [versionItem, setVersionItem] = useState<ReturnType<typeof managedItem>>();
   const [folder, setFolder] = useState("");
   const listing = useInfiniteQuery({
     queryKey: ["managed-directory", drive, folder],
@@ -47,7 +49,12 @@ export function ManagedFiles({ drive }: { drive: string }) {
                     <span>{name}<span className="sr-only"> (download)</span></span>
                   </a>
                 )}
-                <ViewInfo {...item} />
+                <div className="flex flex-wrap justify-end gap-1">
+                  {!directory && <Button variant="ghost" size="icon" aria-label={`Version history for ${name}`} title="Version history" onClick={() => setVersionItem(item)}>
+                    <History aria-hidden="true" />
+                  </Button>}
+                  <ViewInfo {...item} />
+                </div>
               </li>
             );
           })}
@@ -59,6 +66,7 @@ export function ManagedFiles({ drive }: { drive: string }) {
           {listing.isFetchingNextPage ? "Loading…" : "Load more"}
         </Button>
       )}
+      {versionItem && <FileVersionsDialog item={versionItem} drive={drive} writable={writable} onClose={() => setVersionItem(undefined)} />}
     </section>
   );
 }

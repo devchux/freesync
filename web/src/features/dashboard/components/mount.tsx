@@ -5,7 +5,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import type { MountStatus, SavedConnection } from "../types";
-import { useMountStorage } from "../hooks/storage";
+import { useMountStorage } from "../hooks/mount";
 
 export function MountConnection({
   connection,

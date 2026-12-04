@@ -2,10 +2,14 @@ package dashboard
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"net/http"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/database"
@@ -28,7 +32,34 @@ func (d *dashboardStorage) catalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer db.Close()
-	rows, err := db.QueryContext(ctx, "SELECT folder, path, directory, size, modified FROM catalog_entries")
+	query := "SELECT folder, path, directory, size, modified FROM catalog_entries"
+	params := r.URL.Query()
+	var args []any
+	if params.Has("storage") {
+		folder := params.Get("folder")
+		if folder != "" && (folder == "." || !fs.ValidPath(folder)) {
+			http.Error(w, "Invalid folder", http.StatusBadRequest)
+			return
+		}
+		prefix := ""
+		if folder != "" {
+			prefix = folder + "/"
+		}
+		length := utf8.RuneCountInString(prefix)
+		switch cfg.Type {
+		case database.PostgreSQL:
+			query += " WHERE folder = $1 AND substr(path, 1, $2) = $3 AND substr(path, $4) NOT LIKE '%/%'"
+		case database.MySQL:
+			length = len(prefix)
+			query += " WHERE folder_hash = UNHEX(SHA2(?, 256)) AND substr(path, 1, ?) = ? AND substr(path, ?) NOT LIKE '%/%'"
+		default:
+			query += " WHERE folder = ? AND substr(path, 1, ?) = ? AND substr(path, ?) NOT LIKE '%/%'"
+		}
+		args = []any{params.Get("storage"), length, prefix, length + 1}
+	} else {
+		query += " WHERE path NOT LIKE '%/%'"
+	}
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		http.Error(w, "Couldn’t read the catalog", http.StatusInternalServerError)
 		return
@@ -65,6 +96,7 @@ func (d *dashboardStorage) catalog(w http.ResponseWriter, r *http.Request) {
 func (d *dashboardStorage) connectionInventory(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Passphrase string `json:"passphrase"`
+		Trash      bool   `json:"trash"`
 	}
 	if !localJSON(w, r, &input) {
 		return
@@ -83,15 +115,27 @@ func (d *dashboardStorage) connectionInventory(w http.ResponseWriter, r *http.Re
 	}
 	result := make([]service.CatalogEntry, 0)
 	pending := []string{""}
+	if input.Trash {
+		pending[0] = ".Trashes"
+	}
 	for len(pending) > 0 {
 		folder := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		entries, err := store.ReadDir(ctx, folder)
+		if input.Trash && folder == ".Trashes" && errors.Is(err, fs.ErrNotExist) {
+			break
+		}
 		if err != nil {
 			http.Error(w, "Couldn’t list this connection", http.StatusUnprocessableEntity)
 			return
 		}
 		for _, entry := range entries {
+			if input.Trash && folder == ".Trashes" {
+				if entry.Directory && entry.Name != "" && strings.Trim(entry.Name, "0123456789") == "" {
+					pending = append(pending, path.Join(folder, entry.Name))
+				}
+				continue
+			}
 			key := path.Join(folder, entry.Name)
 			row := service.CatalogEntry{Path: key, Directory: entry.Directory}
 			if entry.Directory {

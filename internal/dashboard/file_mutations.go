@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/devchux/freesync/internal/cache"
-	"github.com/devchux/freesync/internal/config"
 	"github.com/devchux/freesync/internal/service"
 	"github.com/devchux/freesync/internal/storage"
 )
@@ -76,12 +75,7 @@ func (d *dashboardStorage) addStorageEntry(w http.ResponseWriter, r *http.Reques
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	cfg, err := savedStorage(d.dir, destination.ConnectionID, destination.Passphrase)
-	if err != nil {
-		http.Error(w, "Couldn’t open the storage connection", http.StatusUnprocessableEntity)
-		return
-	}
-	store, err := service.NewStorage(ctx, cfg.StorageConfig)
+	store, cachePath, err := d.openSavedStorage(ctx, destination.ConnectionID, destination.Passphrase)
 	if err != nil {
 		http.Error(w, "Couldn’t open the storage connection", http.StatusUnprocessableEntity)
 		return
@@ -106,7 +100,7 @@ func (d *dashboardStorage) addStorageEntry(w http.ResponseWriter, r *http.Reques
 	}
 	switch {
 	case err == nil:
-		if disk, err := cache.OpenDisk(config.StorageCachePath(d.dir, cfg.StorageConfig)); err == nil {
+		if disk, err := cache.OpenDisk(cachePath); err == nil {
 			invalidateBrowserMetadata(disk, key)
 			disk.Close()
 		}

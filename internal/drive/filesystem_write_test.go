@@ -3,6 +3,7 @@
 package drive
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -26,7 +27,7 @@ func (r *testRemote) Stat(_ context.Context, key string) (storage.FileInfo, erro
 	if !exists {
 		return storage.FileInfo{}, fs.ErrNotExist
 	}
-	return storage.FileInfo{Object: storage.Object{Key: key, Size: int64(len(file.body))}, Revision: file.revision}, nil
+	return storage.FileInfo{Object: storage.Object{Key: key, Size: int64(len(file.body))}, Revision: file.revision, CommitID: file.commitID}, nil
 }
 
 func (r *testRemote) ReadDir(ctx context.Context, dir string) ([]service.DriveEntry, error) {
@@ -49,6 +50,64 @@ func (r *testRemote) ReadRange(_ context.Context, file storage.FileInfo, offset 
 		err = nil
 	}
 	return n, err
+}
+
+func TestFilesystemDirectDeleteCommitsWithoutQueueing(t *testing.T) {
+	remote := &testRemote{files: map[string]testObject{"report": {body: "data", revision: "original"}}}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{
+		store: remote, queue: queue, directDeletes: true,
+		directories: cache.New[string, *directoryIndex](time.Minute, 64),
+		metadata:    cache.New[string, storage.FileInfo](time.Minute, 64),
+	}
+	if got := mount.Unlink("/report"); got != 0 {
+		t.Fatalf("unlink returned %d", got)
+	}
+	if _, exists := remote.files["report"]; exists {
+		t.Fatal("file still exists in storage after unlink returned")
+	}
+	if _, pending := queue.pending("report"); pending {
+		t.Fatal("direct deletion was queued")
+	}
+}
+
+func TestDirectDeleteCanEnumerateStoredMacSidecars(t *testing.T) {
+	remote := &testRemote{files: map[string]testObject{
+		".DS_Store": {body: "metadata", revision: "original"},
+		"._file":    {body: "metadata", revision: "original"},
+	}}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{
+		store: remote, queue: queue, directDeletes: true,
+		directories: cache.New[string, *directoryIndex](time.Minute, 64),
+		metadata:    cache.New[string, storage.FileInfo](time.Minute, 64),
+	}
+	var children []string
+	status := mount.Readdir("/", func(name string, _ *fuse.Stat_t, _ int64) bool {
+		if name != "." && name != ".." {
+			children = append(children, name)
+		}
+		return true
+	}, 0, 0)
+	if status != 0 || len(children) != 2 {
+		t.Fatalf("readdir returned %d, children %q", status, children)
+	}
+	for _, child := range children {
+		if status := mount.Unlink("/" + child); status != 0 {
+			t.Fatalf("unlink %q returned %d", child, status)
+		}
+	}
+	if len(remote.files) != 0 {
+		t.Fatalf("storage still has %d files", len(remote.files))
+	}
 }
 
 func TestFilesystemSaveRenameDelete(t *testing.T) {
@@ -282,8 +341,13 @@ func TestFilesystemCreateReusesListingsAndHandsOffDraft(t *testing.T) {
 	}
 	defer queue.close()
 	mount := &filesystem{store: remote, queue: queue, open: make(map[uint64]*openFile),
-		writers: make(map[string]*openFile), recentDirs: cache.New[string, []service.DriveEntry](time.Minute, 64)}
+		writers: make(map[string]*openFile), directories: cache.New[string, *directoryIndex](time.Minute, 64)}
 	queue.invalidate = mount.invalidateWrite
+	queue.committed = mount.commitQueuedWrite
+
+	if _, err := mount.entries(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, name := range []string{"/one", "/two"} {
 		code, handle := mount.Create(name, fuse.O_WRONLY|fuse.O_EXCL, 0)
@@ -305,6 +369,12 @@ func TestFilesystemCreateReusesListingsAndHandsOffDraft(t *testing.T) {
 		if err != nil || !os.SameFile(draft, body) {
 			t.Fatalf("queue did not take ownership of the draft for %s: %v", name, err)
 		}
+		if err := queue.process(ctx, job.ID); err != nil {
+			t.Fatal(err)
+		}
+		if entry, err := mount.lookup(ctx, name); err != nil || entry.Name != strings.TrimPrefix(name, "/") {
+			t.Fatalf("lookup of committed %s = %+v, %v", name, entry, err)
+		}
 	}
 
 	if code := mount.Mkdir("/folder", 0); code != 0 {
@@ -321,15 +391,72 @@ func TestFilesystemCreateReusesListingsAndHandsOffDraft(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Name != "child" {
 		t.Fatalf("pending directory entries: %v, %v", entries, err)
 	}
-	if remote.listings != 1 || len(remote.published) != 0 {
-		t.Fatalf("made %d listings and published %v during staging", remote.listings, remote.published)
+	if remote.listings != 1 || len(remote.published) != 2 {
+		t.Fatalf("after staging the folder, got %d listings and published %v", remote.listings, remote.published)
 	}
 	queue.drain(ctx)
 	if _, err := mount.lookupRecent(ctx, "/missing"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("lookup after publication = %v", err)
 	}
-	if remote.listings != 2 {
-		t.Fatalf("listing was not invalidated after publishing the folder: %d calls", remote.listings)
+	if _, err := mount.entries(ctx, "folder"); err != nil {
+		t.Fatal(err)
+	}
+	if remote.listings != 1 {
+		t.Fatalf("listing was reloaded after publication: %d calls", remote.listings)
+	}
+}
+
+type smallFileListingRemote struct {
+	listingMountRemote
+	cloudWriteRemote
+}
+
+func (*smallFileListingRemote) SmallFileSupported() bool { return true }
+
+func (r *smallFileListingRemote) CommitSmallFile(ctx context.Context, key, revision, id string, body []byte) (string, error) {
+	if err := r.CommitWrite(ctx, key, revision, id, false, bytes.NewReader(body)); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func TestFilesystemCloudCreateReusesCommittedDirectory(t *testing.T) {
+	ctx := context.Background()
+	remote := &smallFileListingRemote{}
+	remote.files = make(map[string]testObject)
+	mount := &filesystem{store: remote, cloud: remote, smallFiles: remote,
+		open: make(map[uint64]*openFile), writers: make(map[string]*openFile),
+		directories: cache.New[string, *directoryIndex](time.Minute, 64)}
+	if _, err := mount.entries(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"/one", "/two"} {
+		code, handle := mount.Create(name, fuse.O_WRONLY|fuse.O_EXCL, 0)
+		if code != 0 {
+			t.Fatalf("create %s returned %d", name, code)
+		}
+		if code := mount.Release(name, handle); code != 0 {
+			t.Fatalf("release %s returned %d", name, code)
+		}
+		if _, err := mount.lookup(ctx, name); err != nil {
+			t.Fatalf("lookup of committed %s: %v", name, err)
+		}
+	}
+	if remote.listings != 1 || remote.commits != 2 {
+		t.Fatalf("got %d listings and %d commits", remote.listings, remote.commits)
+	}
+
+	remote.files["conflict"] = testObject{body: "external", revision: "external"}
+	code, handle := mount.Create("/conflict", fuse.O_WRONLY|fuse.O_EXCL, 0)
+	if code != 0 {
+		t.Fatalf("create from cached listing returned %d", code)
+	}
+	if code := mount.Release("/conflict", handle); code != fileStatus(storage.ErrFileChanged) {
+		t.Fatalf("release on conflict returned %d", code)
+	}
+	entry, err := mount.lookup(ctx, "/conflict")
+	if err != nil || entry.File.Size != int64(len("external")) || remote.listings != 2 {
+		t.Fatalf("lookup after conflict = %+v, %v with %d listings", entry, err, remote.listings)
 	}
 }
 
@@ -376,8 +503,22 @@ func TestFilesystemDirectEditReadsUnchangedBytesOnDemand(t *testing.T) {
 
 type slowRenameRemote struct {
 	testRemote
-	started chan struct{}
-	resume  chan struct{}
+	started   chan struct{}
+	resume    chan struct{}
+	statStart chan struct{}
+	statDone  chan struct{}
+}
+
+func (r *slowRenameRemote) Stat(ctx context.Context, key string) (storage.FileInfo, error) {
+	if key == "source" {
+		close(r.statStart)
+		select {
+		case <-r.statDone:
+		case <-ctx.Done():
+			return storage.FileInfo{}, ctx.Err()
+		}
+	}
+	return r.testRemote.Stat(ctx, key)
 }
 
 func (r *slowRenameRemote) ReadRange(ctx context.Context, file storage.FileInfo, offset int64, dst []byte) (int, error) {
@@ -390,10 +531,11 @@ func (r *slowRenameRemote) ReadRange(ctx context.Context, file storage.FileInfo,
 	return r.testRemote.ReadRange(ctx, file, offset, dst)
 }
 
-func TestFilesystemRenameStagingAllowsUnrelatedWrites(t *testing.T) {
+func TestFilesystemRenameMetadataAllowsUnrelatedWrites(t *testing.T) {
 	remote := &slowRenameRemote{
 		testRemote: testRemote{files: map[string]testObject{"source": {body: "original", revision: "base"}}},
 		started:    make(chan struct{}), resume: make(chan struct{}),
+		statStart: make(chan struct{}), statDone: make(chan struct{}),
 	}
 	queue, err := openTestQueue(t.TempDir(), remote)
 	if err != nil {
@@ -403,7 +545,11 @@ func TestFilesystemRenameStagingAllowsUnrelatedWrites(t *testing.T) {
 	mount := &filesystem{store: remote, queue: queue, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
 	rename := make(chan int, 1)
 	go func() { rename <- mount.Rename("/source", "/destination") }()
+	statBlocked := true
 	defer func() {
+		if statBlocked {
+			close(remote.statDone)
+		}
 		close(remote.resume)
 		result := <-rename
 		if result != 0 {
@@ -411,9 +557,9 @@ func TestFilesystemRenameStagingAllowsUnrelatedWrites(t *testing.T) {
 		}
 	}()
 	select {
-	case <-remote.started:
+	case <-remote.statStart:
 	case <-time.After(5 * time.Second):
-		t.Fatal("rename did not start staging")
+		t.Fatal("rename did not start metadata lookup")
 	}
 	edit := make(chan int, 1)
 	go func() {
@@ -429,9 +575,183 @@ func TestFilesystemRenameStagingAllowsUnrelatedWrites(t *testing.T) {
 			t.Fatalf("unrelated create returned %d", code)
 		}
 	case <-time.After(5 * time.Second):
-		t.Error("unrelated create waited for rename staging")
+		t.Error("unrelated create waited for rename metadata lookup")
+	}
+	close(remote.statDone)
+	statBlocked = false
+	select {
+	case <-remote.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("rename did not start staging")
 	}
 	if _, _, err := queue.beginEdit("destination"); !errors.Is(err, errWritePending) {
 		t.Errorf("rename destination reservation: %v", err)
+	}
+}
+
+type symlinkTestRemote struct{ *testRemote }
+
+func (r symlinkTestRemote) SymlinkMetadataInStat() bool { return true }
+
+func (r symlinkTestRemote) Stat(ctx context.Context, key string) (storage.FileInfo, error) {
+	file, err := r.testRemote.Stat(ctx, key)
+	file.Symlink = strings.HasPrefix(r.files[key].commitID, storage.SymlinkPrefix)
+	return file, err
+}
+
+func TestFilesystemSymlink(t *testing.T) {
+	remote := symlinkTestRemote{&testRemote{files: make(map[string]testObject)}}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{store: remote, queue: queue}
+	const name, target = "/debug", "../../debug@4.4.3/node_modules/debug"
+	if code := mount.Symlink(target, name); code != 0 {
+		t.Fatalf("symlink returned %d", code)
+	}
+	if code := mount.Symlink("other", name); code != -fuse.EEXIST {
+		t.Fatalf("duplicate symlink returned %d", code)
+	}
+	for _, state := range []string{"queued", "uploaded"} {
+		var stat fuse.Stat_t
+		if code := mount.Getattr(name, &stat, 0); code != 0 || stat.Mode&fuse.S_IFMT != fuse.S_IFLNK {
+			t.Fatalf("%s getattr returned %d, mode %#o", state, code, stat.Mode)
+		}
+		if code, got := mount.Readlink(name); code != 0 || got != target {
+			t.Fatalf("%s readlink returned %d, %q", state, code, got)
+		}
+		if state == "queued" {
+			queue.drain(t.Context())
+		}
+	}
+}
+
+func TestFilesystemSpoolBudgetAndSyncStatus(t *testing.T) {
+	remote := &testRemote{files: make(map[string]testObject)}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	if err := queue.setSpoolLimit(4); err != nil {
+		t.Fatal(err)
+	}
+	mount := &filesystem{store: remote, queue: queue, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+	code, handle := mount.Create("/one", fuse.O_WRONLY|fuse.O_EXCL, 0)
+	if code != 0 {
+		t.Fatalf("create returned %d", code)
+	}
+	if got := mount.Write("/one", []byte("1234"), 0, handle); got != 4 {
+		t.Fatalf("initial write returned %d", got)
+	}
+	if got := mount.Write("/one", []byte("5"), 4, handle); got != -fuse.ENOSPC {
+		t.Fatalf("write over budget returned %d", got)
+	}
+	if status := mount.syncStatus(); status.state() != "pending" || status.open != 1 {
+		t.Fatalf("open status = %+v", status)
+	}
+	if code := mount.Release("/one", handle); code != 0 {
+		t.Fatalf("release returned %d", code)
+	}
+	job, ok := queue.pending("one")
+	if !ok || queue.budget.used != 4 {
+		t.Fatalf("draft handoff: job found %t, reserved %d bytes", ok, queue.budget.used)
+	}
+	if status := mount.syncStatus(); status.state() != "pending" || status.queued != 1 {
+		t.Fatalf("queued status = %+v", status)
+	}
+	if err := queue.process(t.Context(), job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status := mount.syncStatus(); status.state() != "synced" || queue.budget.used != 0 {
+		t.Fatalf("after commit: status %+v, reserved %d bytes", status, queue.budget.used)
+	}
+	if got := remote.files["one"].body; got != "1234" {
+		t.Fatalf("committed body = %q", got)
+	}
+}
+
+type replayBufferedRemote struct {
+	testRemote
+	ids      []string
+	replays  []bool
+	conflict bool
+}
+
+func (r *replayBufferedRemote) CommitBufferedFile(ctx context.Context, key, revision, id string, body io.ReadSeeker, replay bool) (string, error) {
+	r.ids = append(r.ids, id)
+	r.replays = append(r.replays, replay)
+	if r.conflict {
+		return "", storage.ErrFileChanged
+	}
+	if err := r.CommitWrite(ctx, key, revision, id, replay, body); err != nil {
+		return "", err
+	}
+	if len(r.ids) == 1 {
+		// The provider committed, but its response never arrived.
+		return "", io.ErrUnexpectedEOF
+	}
+	return id, nil
+}
+
+func TestFilesystemBufferedUploadRetriesWithSameCommitID(t *testing.T) {
+	remote := &replayBufferedRemote{testRemote: testRemote{files: make(map[string]testObject)}}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{store: remote, queue: queue, directFiles: remote,
+		cloudBuffers: make(chan struct{}, 1),
+		open:         make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+	code, handle := mount.Create("/file", fuse.O_WRONLY|fuse.O_EXCL, 0)
+	if code != 0 {
+		t.Fatalf("create returned %d", code)
+	}
+	if n := mount.Write("/file", []byte("draft"), 0, handle); n != 5 {
+		t.Fatalf("write returned %d", n)
+	}
+	if code := mount.Release("/file", handle); code != 0 {
+		t.Fatalf("release returned %d", code)
+	}
+	if len(remote.ids) != 2 || remote.ids[0] != remote.ids[1] || remote.replays[0] || !remote.replays[1] ||
+		remote.commits != 1 || remote.files["file"].body != "draft" {
+		t.Fatalf("retry IDs %v, replay flags %v, commits %d, files %+v", remote.ids, remote.replays, remote.commits, remote.files)
+	}
+
+	remote.conflict = true
+	code, handle = mount.Create("/conflict", fuse.O_WRONLY|fuse.O_EXCL, 0)
+	if code != 0 {
+		t.Fatalf("create on conflict returned %d", code)
+	}
+	if code := mount.Release("/conflict", handle); code != fileStatus(storage.ErrFileChanged) {
+		t.Fatalf("release on conflict returned %d", code)
+	}
+	if len(remote.ids) != 3 {
+		t.Fatalf("conflicted upload was retried: %v", remote.ids)
+	}
+}
+
+func TestMountDirectoryTimestamps(t *testing.T) {
+	created := time.Date(2024, 3, 1, 10, 20, 30, 0, time.UTC)
+	modified := created.Add(time.Hour)
+	mount := &filesystem{}
+	entry := service.DriveEntry{Directory: true, File: storage.Object{
+		Created: &created, LastModified: modified,
+	}}
+
+	var stat fuse.Stat_t
+	mount.setAttributes(&stat, entry)
+	if stat.Mtim != fuse.NewTimespec(modified) || stat.Birthtim != fuse.NewTimespec(created) {
+		t.Fatalf("directory timestamps: modified %+v, created %+v", stat.Mtim, stat.Birthtim)
+	}
+
+	stat = fuse.Stat_t{}
+	entry.File.Created = nil
+	mount.setAttributes(&stat, entry)
+	if stat.Birthtim != stat.Mtim {
+		t.Fatalf("directory creation fallback: got %+v, want %+v", stat.Birthtim, stat.Mtim)
 	}
 }

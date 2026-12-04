@@ -11,13 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"github.com/devchux/freesync/internal/cache"
 )
-
-func Mount(store MountStorage, writes *WriteConfig, cacheConfig cache.Config) error {
-	return MountWithContext(context.Background(), store, writes, cacheConfig, nil)
-}
 
 const MountSupported = true
 
@@ -28,7 +25,7 @@ func MountWithContext(ctx context.Context, store MountStorage, writes *WriteConf
 		return err
 	}
 	if runtime.GOOS == "darwin" {
-		return mount(ctx, store, location, "volname=FreeSync", "macFUSE", writes, cacheConfig, ready)
+		return mount(ctx, store, location, "volname=FreeSync,noappledouble", "macFUSE", writes, cacheConfig, ready)
 	}
 	return mount(ctx, store, location, "fsname=FreeSync", "FUSE 3", writes, cacheConfig, ready)
 }
@@ -38,29 +35,76 @@ func mountDirectory() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return selectMountDirectory(home, prepareMountDirectory, detachDisconnectedMount)
+}
+
+func selectMountDirectory(home string, prepare func(string) error, detach func(string) bool) (string, error) {
 	location := filepath.Join(home, "FreeSync")
-	if err := os.Mkdir(location, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	err := prepare(location)
+	if !disconnectedMount(err) {
+		if err != nil {
+			return "", err
+		}
+		return location, nil
+	}
+
+	if detach(location) {
+		if err := prepare(location); err != nil {
+			return "", err
+		}
+		return location, nil
+	}
+
+	location = filepath.Join(home, "FreeSync Drive")
+	err = prepare(location)
+	if disconnectedMount(err) && detach(location) {
+		err = prepare(location)
+	}
+	if err != nil {
 		return "", err
+	}
+	return location, nil
+}
+
+func disconnectedMount(err error) bool {
+	return errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.ENOTCONN)
+}
+
+func prepareMountDirectory(location string) error {
+	if err := os.Mkdir(location, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
 	}
 	info, err := os.Lstat(location)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("mount location %q must be a directory", location)
+		return fmt.Errorf("mount location %q must be a directory", location)
 	}
 	folder, err := os.Open(location)
 	if err != nil {
-		return "", err
+		return err
 	}
-	_, readErr := folder.Readdirnames(1)
-	folder.Close()
-	if readErr != io.EOF {
-		if readErr != nil {
-			return "", readErr
+	defer folder.Close()
+	for {
+		names, err := folder.Readdirnames(1)
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		return "", fmt.Errorf("mount location %q must be empty", location)
+		if err != nil {
+			return err
+		}
+		if runtime.GOOS == "darwin" && names[0] == ".DS_Store" {
+			info, err := os.Lstat(filepath.Join(location, names[0]))
+			if err != nil {
+				return err
+			}
+			if info.Mode().IsRegular() {
+				continue
+			}
+		}
+		return fmt.Errorf("mount location %q must be empty", location)
 	}
 
-	return location, nil
+	return nil
 }

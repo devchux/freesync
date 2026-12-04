@@ -16,7 +16,7 @@ export function MountCommands() {
 
   return (
     <ol className="flex flex-col gap-4">
-      {[{ label: "Set up the connection", command: setup }, { label: "Mount the drive", command: "freesync drive mount" }].map(({ label, command }) => (
+      {[{ label: "Set up the connection", command: setup }, { label: "Mount the drive with editing enabled", command: "freesync drive mount --write" }].map(({ label, command }) => (
         <li className="flex flex-col gap-2" key={label}>
           <p className="font-medium">{label}</p>
           <div className="dashboard-command">

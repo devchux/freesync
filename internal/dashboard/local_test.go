@@ -53,6 +53,20 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 			return
 		}
 		switch r.Method {
+		case http.MethodPost:
+			var batch struct {
+				Objects []struct{ Key string } `xml:"Object"`
+			}
+			if !r.URL.Query().Has("delete") || xml.NewDecoder(r.Body).Decode(&batch) != nil || len(batch.Objects) == 0 {
+				t.Errorf("invalid batch delete request: %s", r.URL)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			for _, object := range batch.Objects {
+				delete(objects, strings.TrimRight(r.URL.Path, "/")+"/"+object.Key)
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprint(w, "<DeleteResult/>")
 		case http.MethodPut:
 			if _, exists := objects[r.URL.Path]; exists && r.Header.Get("If-None-Match") == "*" {
 				w.WriteHeader(http.StatusPreconditionFailed)
@@ -91,14 +105,14 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	storage, host := localServices(ctx, dir)
-	mounted := make(chan bool, 1)
+	mounted := make(chan *drive.WriteConfig, 1)
 	releaseUnmount := make(chan struct{}, 1)
 	storage.mountDrive = func(ctx context.Context, remote drive.MountStorage, writes *drive.WriteConfig, _ cache.Config, ready func(string)) error {
 		if _, err := remote.ReadDir(ctx, ""); err != nil {
 			return err
 		}
 		ready("/test-mounted-drive")
-		mounted <- writes == nil
+		mounted <- writes
 		<-ctx.Done()
 		select {
 		case <-releaseUnmount:
@@ -168,6 +182,32 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 			t.Fatalf("inventory missing %s: %s", want, inventory)
 		}
 	}
+	t.Run("Trash inventory and deletion", func(t *testing.T) {
+		connection := connectionID("Browse")
+		if empty := jsonRequest("POST", inventoryEndpoint, map[string]bool{"trash": true}, 200); strings.TrimSpace(string(empty)) != "[]" {
+			t.Fatalf("empty Trash inventory: %s", empty)
+		}
+		providerMu.Lock()
+		objects["/browse-bucket/.Trashes/501/deleted/fixture.txt"] = []byte("delete me")
+		objects["/browse-bucket/.Trashes/notes/keep.txt"] = []byte("keep me")
+		providerMu.Unlock()
+		listing := jsonRequest("POST", inventoryEndpoint, map[string]bool{"trash": true}, 200)
+		if !strings.Contains(string(listing), ".Trashes/501/deleted/fixture.txt") ||
+			strings.Contains(string(listing), "reports/") || strings.Contains(string(listing), "keep.txt") {
+			t.Fatalf("unexpected Trash inventory: %s", listing)
+		}
+		jsonRequest("DELETE", "/api/direct/files", map[string]any{
+			"connectionId": connection, "path": ".Trashes/501/deleted", "directory": true,
+		}, 204)
+		if empty := jsonRequest("POST", inventoryEndpoint, map[string]bool{"trash": true}, 200); strings.TrimSpace(string(empty)) != "[]" {
+			t.Fatalf("Trash inventory after permanent deletion: %s", empty)
+		}
+		providerMu.Lock()
+		defer providerMu.Unlock()
+		if _, exists := objects["/browse-bucket/.Trashes/notes/keep.txt"]; !exists {
+			t.Fatal("permanent deletion removed an unrelated object")
+		}
+	})
 	folderInput["name"] = "../outside"
 	jsonRequest("POST", folderEndpoint, folderInput, 400)
 
@@ -402,9 +442,9 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 		t.Fatalf("expected the server authorization page, got %q (%v)", authorization.URL, err)
 	}
 	query := destination.Query()
-	approve := func(challenge string) string {
+	approve := func(challenge string, writable bool) string {
 		t.Helper()
-		payload, err := json.Marshal(map[string]string{"drive": "team", "challenge": challenge})
+		payload, err := json.Marshal(map[string]any{"drive": "team", "challenge": challenge, "writable": writable})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -426,7 +466,7 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 		}
 		return approval.Code
 	}
-	code := approve(query.Get("challenge"))
+	code := approve(query.Get("challenge"), false)
 	if _, _, err := managed.RedeemMount(ctx, server.LocalURL, code, "wrong-verifier"); err == nil {
 		t.Fatal("authorization code accepted a different verifier")
 	}
@@ -435,7 +475,7 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 	jsonRequest("POST", "/api/local/mount/complete", completion, 409)
 
 	verifier := "test-verifier-for-scoped-authorization"
-	code = approve(managed.MountChallenge(verifier))
+	code = approve(managed.MountChallenge(verifier), false)
 	_, scopedToken, err := managed.RedeemMount(ctx, server.LocalURL, code, verifier)
 	if err != nil {
 		t.Fatal(err)
@@ -462,8 +502,8 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 		t.Fatal("mount credential could access another drive")
 	}
 	select {
-	case readOnly := <-mounted:
-		if !readOnly {
+	case writes := <-mounted:
+		if writes != nil {
 			t.Fatal("expected the mount to be read-only by default")
 		}
 	case <-time.After(5 * time.Second):
@@ -489,17 +529,59 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 		return strings.Contains(string(jsonRequest("GET", mountPath, nil, 200)), `"state":"idle"`)
 	})
 	jsonRequest("DELETE", mountPath, nil, 204)
-	jsonRequest("POST", "/api/direct/mount", directMount, 202)
-	select {
-	case <-mounted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("direct drive did not reach the mount adapter")
+	checkWritableMount := func(endpoint string, start func()) string {
+		t.Helper()
+		start()
+		var spool string
+		select {
+		case writes := <-mounted:
+			if writes == nil || writes.Deferred == nil || !writes.Deferred.Automatic ||
+				writes.SpoolDir == "" || writes.SyncStatus == nil || writes.OperationsReady == nil {
+				t.Fatalf("%s did not enable shared writable mount features: %+v", endpoint, writes)
+			}
+			spool = writes.SpoolDir
+			writes.SyncStatus("uploading")
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s did not reach the mount adapter", endpoint)
+		}
+		if status := jsonRequest("GET", mountPath, nil, 200); !strings.Contains(string(status), `"sync":"uploading"`) {
+			t.Fatalf("%s did not surface sync status: %s", endpoint, status)
+		}
+		jsonRequest("DELETE", mountPath, nil, 202)
+		releaseUnmount <- struct{}{}
+		eventually(t, func() bool {
+			return strings.Contains(string(jsonRequest("GET", mountPath, nil, 200)), `"state":"idle"`)
+		})
+		return spool
 	}
-	jsonRequest("DELETE", mountPath, nil, 202)
-	releaseUnmount <- struct{}{}
-	eventually(t, func() bool {
-		return strings.Contains(string(jsonRequest("GET", mountPath, nil, 200)), `"state":"idle"`)
+
+	directSpool := checkWritableMount("direct mount", func() {
+		jsonRequest("POST", "/api/direct/mount", map[string]any{
+			"connectionId": directMount["connectionId"], "writable": true,
+		}, 202)
 	})
+	managedSpool := checkWritableMount("self-hosted managed authorization", func() {
+		var writableAuthorization struct{ URL string }
+		start := jsonRequest("POST", "/api/local/mount/authorize", map[string]any{
+			"server": server.LocalURL, "drive": "team", "writable": true,
+		}, 200)
+		if err := json.Unmarshal(start, &writableAuthorization); err != nil {
+			t.Fatal(err)
+		}
+		destination, err := url.Parse(writableAuthorization.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := destination.Query()
+		if query.Get("write") != "true" {
+			t.Fatalf("write access was lost during authorization: %s", destination)
+		}
+		code := approve(query.Get("challenge"), true)
+		jsonRequest("POST", "/api/local/mount/complete", map[string]string{"state": query.Get("state"), "code": code}, 202)
+	})
+	if managedSpool == directSpool {
+		t.Fatal("direct and managed mounts shared a spool")
+	}
 
 	requestBackup := func(endpoint, credential string) error {
 		t.Helper()

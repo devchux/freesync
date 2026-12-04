@@ -2,32 +2,65 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/devchux/freesync/internal/streamio"
 )
 
 const multipartThreshold = 64 << 20
 const maxMultipartParts = 10000
 
-func remainingSize(body io.ReadSeeker) (int64, error) {
-	start, err := body.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return 0, err
+func (s *S3) multipartSession(ctx context.Context, in *s3.CreateMultipartUploadInput) (*string, map[int32]types.Part, bool, error) {
+	checkpoint, durable := ctx.Value(uploadCheckpointKey{}).(uploadCheckpoint)
+	uploadID := aws.String(checkpoint.id)
+	confirmed := make(map[int32]types.Part)
+	if checkpoint.id != "" {
+		pages := s3.NewListPartsPaginator(s.client, &s3.ListPartsInput{
+			Bucket: &s.bucket, Key: in.Key, UploadId: uploadID,
+		})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				var missing *types.NoSuchUpload
+				if !errors.As(err, &missing) {
+					return nil, nil, durable, fmt.Errorf("list confirmed S3 parts: %w", err)
+				}
+				uploadID = aws.String("")
+				clear(confirmed)
+				break
+			}
+			for _, part := range page.Parts {
+				confirmed[aws.ToInt32(part.PartNumber)] = part
+			}
+		}
 	}
-	end, err := body.Seek(0, io.SeekEnd)
-	if err != nil {
-		return 0, err
+	if *uploadID == "" {
+		upload, err := s.client.CreateMultipartUpload(ctx, in)
+		if err != nil {
+			return nil, nil, durable, fmt.Errorf("start S3 multipart upload: %w", err)
+		}
+		uploadID = upload.UploadId
+		if aws.ToString(uploadID) == "" {
+			return nil, nil, durable, errors.New("S3 returned an empty multipart upload ID")
+		}
+		if durable {
+			if err := checkpoint.save(*uploadID); err != nil {
+				return nil, nil, durable, err
+			}
+		}
 	}
-	_, err = body.Seek(start, io.SeekStart)
-	return end - start, err
+
+	return uploadID, confirmed, durable, nil
 }
 
 func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, body io.ReadSeeker, size int64) (result error) {
@@ -39,25 +72,22 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, body io.Re
 	if err != nil {
 		return err
 	}
-	source, ok := body.(io.ReaderAt)
-	if !ok {
-		source = &seekingReaderAt{ReadSeeker: body}
-	}
-	upload, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+	source := streamio.ReaderAt(body)
+	uploadID, confirmed, durable, err := s.multipartSession(ctx, &s3.CreateMultipartUploadInput{
 		Bucket: &s.bucket, Key: in.Key, Metadata: in.Metadata,
 		ChecksumAlgorithm: types.ChecksumAlgorithmSha256,
 	})
 	if err != nil {
-		return fmt.Errorf("start S3 multipart upload: %w", err)
+		return err
 	}
 	defer func() {
-		if result == nil {
+		if result == nil || durable {
 			return
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		_, err := s.client.AbortMultipartUpload(cleanup, &s3.AbortMultipartUploadInput{
-			Bucket: &s.bucket, Key: in.Key, UploadId: upload.UploadId,
+			Bucket: &s.bucket, Key: in.Key, UploadId: uploadID,
 		})
 		// Completion might have succeeded despite a lost response. Preserve the
 		// original error for the queue's commit-ID check and retry handling.
@@ -82,7 +112,7 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, body io.Re
 			offset := int64(index) * partSize
 			length := min(partSize, size-offset)
 			reader := io.NewSectionReader(source, start+offset, length)
-			part, err := uploadPart(uploadCtx, s, in.Key, upload.UploadId, reader, length, int32(index+1))
+			part, err := uploadPart(uploadCtx, s, in.Key, uploadID, reader, length, int32(index+1), confirmed[int32(index+1)])
 			parts[index] = part
 			return err
 		})
@@ -97,7 +127,7 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, body io.Re
 		return err
 	}
 	_, err = s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
-		Bucket: &s.bucket, Key: in.Key, UploadId: upload.UploadId,
+		Bucket: &s.bucket, Key: in.Key, UploadId: uploadID,
 		IfMatch: in.IfMatch, IfNoneMatch: in.IfNoneMatch,
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
 	})
@@ -107,30 +137,30 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, body io.Re
 	return nil
 }
 
-func uploadPart(ctx context.Context, s *S3, key, uploadID *string, reader *io.SectionReader, length int64, number int32) (types.CompletedPart, error) {
+func uploadPart(ctx context.Context, s *S3, key, uploadID *string, reader *io.SectionReader, length int64, number int32, confirmed types.Part) (types.CompletedPart, error) {
+	hash := sha256.New()
+	if n, err := io.Copy(hash, reader); err != nil || n != length {
+		return types.CompletedPart{}, fmt.Errorf("read S3 upload part %d: %w", number, errors.Join(io.ErrUnexpectedEOF, err))
+	}
+	checksum := base64.StdEncoding.EncodeToString(hash.Sum(nil))
+	if aws.ToInt64(confirmed.Size) == length && aws.ToString(confirmed.ChecksumSHA256) == checksum && aws.ToString(confirmed.ETag) != "" {
+		return types.CompletedPart{PartNumber: &number, ETag: confirmed.ETag, ChecksumSHA256: &checksum}, nil
+	}
+	if _, err := reader.Seek(0, io.SeekStart); err != nil {
+		return types.CompletedPart{}, err
+	}
 	out, err := s.client.UploadPart(ctx, &s3.UploadPartInput{
 		Bucket: &s.bucket, Key: key, UploadId: uploadID,
-		Body: reader, ContentLength: aws.Int64(length), PartNumber: &number,
+		Body: reader, ChecksumSHA256: &checksum, ContentLength: aws.Int64(length), PartNumber: &number,
 		ChecksumAlgorithm: types.ChecksumAlgorithmSha256,
 	})
 	if err != nil {
 		return types.CompletedPart{}, fmt.Errorf("upload S3 part %d: %w", number, err)
 	}
-	return types.CompletedPart{PartNumber: &number, ETag: out.ETag, ChecksumSHA256: out.ChecksumSHA256}, nil
-}
-
-type seekingReaderAt struct {
-	io.ReadSeeker
-	mu sync.Mutex
-}
-
-func (r *seekingReaderAt) ReadAt(p []byte, offset int64) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, err := r.Seek(offset, io.SeekStart); err != nil {
-		return 0, err
+	if aws.ToString(out.ChecksumSHA256) != checksum || aws.ToString(out.ETag) == "" {
+		return types.CompletedPart{}, fmt.Errorf("S3 returned an invalid checksum or ETag for part %d", number)
 	}
-	return io.ReadFull(r, p)
+	return types.CompletedPart{PartNumber: &number, ETag: out.ETag, ChecksumSHA256: &checksum}, nil
 }
 
 // copyMultipart transfers byte ranges within S3 and applies the destination

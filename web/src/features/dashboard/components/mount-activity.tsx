@@ -1,12 +1,18 @@
 import { Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatusMessage } from "@/components/ui/status";
-import { useStopMount } from "../hooks/storage";
+import { useStopMount } from "../hooks/mount";
 import type { MountStatus } from "../types";
 
 export function MountActivity({ status }: { status?: MountStatus }) {
   const stop = useStopMount();
   const state = status?.state;
+  const syncLabel = {
+    pending: "Cloud sync pending",
+    uploading: "Uploading changes",
+    synced: "Cloud sync complete",
+    "needs attention": "Cloud sync needs attention",
+  };
 
   if (state === "error") {
     return (
@@ -33,6 +39,7 @@ export function MountActivity({ status }: { status?: MountStatus }) {
         <StatusMessage title="Drive mounted">
           Open <code className="break-all">{status?.location}</code> in your
           file manager. {status?.writable ? "Read and write." : "Read only."}
+          {status?.sync && <span className="block">{syncLabel[status.sync]}</span>}
         </StatusMessage>
       )}
       <Button

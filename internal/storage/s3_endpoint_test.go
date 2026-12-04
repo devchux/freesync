@@ -1,9 +1,14 @@
 package storage
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -118,5 +123,64 @@ func TestS3DirectoryListingFollowsContinuationWithDelimiter(t *testing.T) {
 	}
 	if len(objects) != 2 || objects[0].Key != "docs/sub/" || objects[1].Key != "docs/file" || objects[1].Size != 42 {
 		t.Fatalf("directory objects = %#v", objects)
+	}
+}
+
+func TestMultipartResumeUsesVerifiedPart(t *testing.T) {
+	const content = "staged content"
+	const uploadID = "existing-upload"
+	sum := sha256.Sum256([]byte(content))
+	checksum := base64.StdEncoding.EncodeToString(sum[:])
+	var puts atomic.Int32
+	var completions atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Query().Has("uploads"):
+			fmt.Fprintf(w, "<InitiateMultipartUploadResult><UploadId>%s</UploadId></InitiateMultipartUploadResult>", uploadID)
+		case r.Method == http.MethodPut && r.URL.Query().Get("uploadId") == uploadID:
+			puts.Add(1)
+			if r.Header.Get("x-amz-checksum-sha256") != checksum {
+				t.Error("part was sent without its SHA-256 checksum")
+			}
+			w.Header().Set("ETag", "part-etag")
+			w.Header().Set("x-amz-checksum-sha256", checksum)
+		case r.Method == http.MethodGet && r.URL.Query().Get("uploadId") == uploadID:
+			fmt.Fprintf(w, "<ListPartsResult><Part><PartNumber>1</PartNumber><Size>%d</Size><ETag>part-etag</ETag><ChecksumSHA256>%s</ChecksumSHA256></Part></ListPartsResult>", len(content), checksum)
+		case r.Method == http.MethodPost && r.URL.Query().Get("uploadId") == uploadID:
+			if r.Header.Get("If-None-Match") != "*" {
+				t.Error("multipart completion lost its optimistic concurrency condition")
+			}
+			if completions.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, "<Error><Code>Interrupted</Code></Error>")
+				return
+			}
+			fmt.Fprint(w, "<CompleteMultipartUploadResult><ETag>committed</ETag></CompleteMultipartUploadResult>")
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	store, err := NewS3(t.Context(), "bucket", server.URL, "test-region", aws.Credentials{AccessKeyID: "key", SecretAccessKey: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved string
+	save := func(id string) error { saved = id; return nil }
+	input := &s3.PutObjectInput{Key: aws.String("file"), IfNoneMatch: aws.String("*")}
+	if err := store.putMultipart(WithUploadCheckpoint(t.Context(), "", save), input, strings.NewReader(content), int64(len(content))); err == nil {
+		t.Fatal("expected interrupted completion")
+	}
+	if saved != uploadID {
+		t.Fatalf("checkpoint = %q, want %q", saved, uploadID)
+	}
+	if err := store.putMultipart(WithUploadCheckpoint(t.Context(), saved, save), input, strings.NewReader(content), int64(len(content))); err != nil {
+		t.Fatal(err)
+	}
+	if puts.Load() != 1 {
+		t.Fatalf("part was sent %d times", puts.Load())
 	}
 }

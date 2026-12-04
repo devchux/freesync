@@ -24,6 +24,7 @@ type Client struct {
 	writable    bool
 	patch       bool
 	chunkUpload bool
+	smallFiles  bool
 }
 
 func NewClient(endpoint, drive, token string) (*Client, error) {
@@ -137,7 +138,10 @@ func (c *Client) Request(ctx context.Context, method, action string, params url.
 	case http.StatusNotFound:
 		return nil, fs.ErrNotExist
 	case http.StatusConflict:
-		if action == "move-file" || action == "file" || action == "chunk-plan" || action == "read" || action == "restore" {
+		if action == "move-file" || action == "file" || action == "chunk-plan" || action == "read" || action == "restore" ||
+			action == "write-session" || action == "small-file" ||
+			(action == "directory" && method == http.MethodDelete && params.Has("revision")) ||
+			(action == "symlink" && params.Get("revision") != "") {
 			return nil, storage.ErrFileChanged
 		}
 		return nil, fs.ErrExist
@@ -160,8 +164,11 @@ func (c *Client) get(ctx context.Context, action string, params url.Values, resu
 }
 
 func (c *Client) CheckAccess(ctx context.Context) error {
-	c.patch, c.chunkUpload = false, false
+	c.patch, c.chunkUpload, c.smallFiles = false, false, false
 	if err := c.get(ctx, "access", nil, &c.writable); err != nil || !c.writable {
+		return err
+	}
+	if err := c.checkFeature(ctx, "small-file-support", &c.smallFiles); err != nil {
 		return err
 	}
 	if err := c.checkFeature(ctx, "patch-support", &c.patch); err != nil || !c.patch {
@@ -177,6 +184,8 @@ func (c *Client) checkFeature(ctx context.Context, action string, supported *boo
 	}
 	return err
 }
+
+func (c *Client) SmallFileSupported() bool { return c.smallFiles }
 
 func (c *Client) PatchSupported() bool { return c.patch }
 
@@ -227,6 +236,23 @@ func (c *Client) Stat(ctx context.Context, key string) (storage.FileInfo, error)
 	var file storage.FileInfo
 	err := c.get(ctx, "stat", url.Values{"path": {key}}, &file)
 	return file, err
+}
+
+// CommitRevision confirms the current revision still belongs to this commit.
+func (c *Client) CommitRevision(ctx context.Context, key, id string, directory bool) (string, error) {
+	if directory {
+		revision, err := c.DirectoryRevision(ctx, key)
+		if err == nil && revision != "mkdir-"+id {
+			err = storage.ErrFileChanged
+		}
+		return revision, err
+	}
+	var file storage.FileInfo
+	err := c.get(ctx, "stat", url.Values{"path": {key}, "commit": {id}}, &file)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && (file.CommitID != id || file.Revision == "" || file.Revision == "*") {
+		return "", storage.ErrFileChanged
+	}
+	return file.Revision, err
 }
 
 func (c *Client) ReadRange(ctx context.Context, file storage.FileInfo, offset int64, buffer []byte) (int, error) {
@@ -280,6 +306,20 @@ func (c *Client) CommitDirectory(ctx context.Context, key, id string, _ bool) er
 		return err
 	}
 	return response.Close()
+}
+
+func (c *Client) DirectoryRevision(ctx context.Context, key string) (string, error) {
+	var revision string
+	err := c.get(ctx, "directory", url.Values{"path": {key}}, &revision)
+	return revision, err
+}
+
+func (c *Client) RemoveDirectoryRevision(ctx context.Context, key, revision string) error {
+	body, err := c.Request(ctx, http.MethodDelete, "directory", url.Values{"path": {key}, "revision": {revision}}, nil)
+	if err != nil {
+		return err
+	}
+	return body.Close()
 }
 
 func (c *Client) RemoveDirectory(ctx context.Context, key string) error {

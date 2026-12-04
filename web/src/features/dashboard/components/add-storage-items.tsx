@@ -1,6 +1,7 @@
+import { useModalDialog } from "../hooks/modal-dialog";
 import { FileUp, Files, FolderOpen, FolderPlus, FolderUp, Upload, X } from "lucide-react";
 import { isAxiosError } from "axios";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { useDropzone } from "react-dropzone";
 import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
@@ -8,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { api } from "@/lib/axios";
 import { DIRECT_API } from "@/utils/constants";
 import { apiErrorMessage } from "@/utils/errors";
-import type { FileEntry } from "@/features/dashboard/lib/files";
+import { browseConnection } from "../api/files";
 import type { SavedConnection } from "../types";
 
 export const storageActions = [
@@ -72,7 +73,6 @@ export function StorageItemsDialog({
   const titleId = useId();
   const nameId = useId();
   const passphraseId = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
   const [selection, setSelection] = useState<SelectedFile[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -80,11 +80,7 @@ export function StorageItemsDialog({
   const title = storageActions.find((action) => action.mode === mode)?.label;
   const directory = mode === "directory";
 
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
+  const dialog = useModalDialog();
 
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
     disabled: pending,
@@ -131,7 +127,7 @@ export function StorageItemsDialog({
         changed = true;
       } catch (cause) {
         if (!isAxiosError(cause) || cause.response?.status !== 409) throw cause;
-        const { data } = await api.post<FileEntry[]>(`${DIRECT_API}/browse`, { ...destination, folder: parent });
+        const data = await browseConnection(destination.connectionId, parent, destination.passphrase);
         if (!data.some((entry) => entry.directory && entry.name === name)) throw cause;
       }
       createdFolders.add(path);

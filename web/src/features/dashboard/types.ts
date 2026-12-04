@@ -1,4 +1,4 @@
-import type { Provider } from "@/utils/constants";
+import type { Provider } from "@/features/dashboard/lib/storage-providers";
 
 export type Mode = "direct" | "managed"
 export type Row = { name: string; access: string; status: string; owner: boolean; pending: boolean }
@@ -12,6 +12,7 @@ export type MountStatus = {
   location?: string;
   writable: boolean;
   supported: boolean;
+  sync?: "pending" | "uploading" | "synced" | "needs attention";
   platform?: string;
 };
 

@@ -194,7 +194,7 @@ func (m *metadata) insert(ctx context.Context, queries database.ManagedQueries) 
 			})
 		}},
 		{"commits", m.Commits, 5, func(row []string) error {
-			return queries.InsertManagedCommit(ctx, row[0], row[1], row[2], row[3], row[4])
+			return queries.InsertManagedCommit(ctx, row[0], row[1], row[2], row[3], row[4], "")
 		}},
 	}
 	for _, table := range tables {

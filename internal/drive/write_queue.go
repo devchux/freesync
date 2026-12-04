@@ -8,13 +8,15 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	mathrand "math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/devchux/freesync/internal/managed"
 	"github.com/devchux/freesync/internal/service"
 	"github.com/devchux/freesync/internal/storage"
 )
@@ -32,38 +34,68 @@ type writeRemote interface {
 }
 
 type writeJob struct {
-	ID             string
-	Key            string
-	Revision       string
-	Source         string
-	SourceRevision string
-	Body           string
-	Size           int64
-	CopyMove       bool                 `json:",omitempty"`
-	Tree           []storage.MoveObject `json:",omitempty"`
-	TreeProgress   int                  `json:",omitempty"`
-	Copied         bool                 `json:",omitempty"`
-	Directory      bool                 `json:",omitempty"`
-	Delta          *writeDelta          `json:",omitempty"`
-	Modified       time.Time
-	Attempted      bool
-	Blocked        bool
-	Failures       int
-	RetryAt        time.Time
+	ID              string
+	Order           uint64 `json:",omitempty"`
+	After           string `json:",omitempty"`
+	SourceAfter     string `json:",omitempty"`
+	UploadID        string `json:",omitempty"`
+	Checksum        string `json:",omitempty"`
+	Key             string
+	Revision        string
+	Source          string
+	SourceRevision  string
+	Body            string
+	Size            int64
+	Symlink         bool                 `json:",omitempty"`
+	CopyMove        bool                 `json:",omitempty"`
+	Tree            []storage.MoveObject `json:",omitempty"`
+	TreeProgress    int                  `json:",omitempty"`
+	Copied          bool                 `json:",omitempty"`
+	RemoveDirectory bool                 `json:",omitempty"`
+	Directory       bool                 `json:",omitempty"`
+	Delta           *writeDelta          `json:",omitempty"`
+	Modified        time.Time
+	Attempted       bool
+	Blocked         bool
+	Conflict        bool `json:",omitempty"`
+	Failures        int
+	RetryAt         time.Time
 }
 
 type writeQueue struct {
-	invalidate func(writeJob)
-	dir        string
-	journal    *service.WriteJournal
-	journalErr error
-	lock       *os.File
-	remote     writeRemote
-	mu         sync.Mutex
-	jobs       map[string]writeJob
-	held       map[string]bool
-	running    map[string]bool
-	blockedBy  map[string]string
+	invalidate           func(writeJob)
+	committed            func(writeJob, bool)
+	dir                  string
+	budget               *spoolBudget
+	deferred             *deferredState
+	deferredJobs         *deferredJobIndex
+	settleAfter          map[string]time.Time
+	journal              *service.WriteJournal
+	checkpointJournal    *service.WriteJournal
+	checkpointMu         sync.Mutex
+	checkpoints          map[string]checkpoint
+	recoveredCheckpoints map[string]bool
+	journalErr           error
+	lock                 *os.File
+	remote               writeRemote
+	mu                   sync.Mutex
+	jobs                 map[string]writeJob
+	sequence             uint64
+	held                 map[string]bool
+	running              map[string]bool
+	pins                 map[string]int
+	blockedBy            map[string]string
+}
+
+func (j writeJob) fileInfo() storage.FileInfo {
+	return storage.FileInfo{
+		Object:   storage.Object{Symlink: j.Symlink, Key: j.Key, Size: j.Size, LastModified: j.Modified},
+		Revision: j.Revision,
+	}
+}
+
+func (job writeJob) entry() service.DriveEntry {
+	return service.DriveEntry{Name: path.Base(job.Key), File: job.fileInfo().Object, Directory: job.Directory}
 }
 
 func (j writeJob) reserves(key string) bool {
@@ -73,6 +105,10 @@ func (j writeJob) reserves(key string) bool {
 
 // active returns a job that reserves key. The caller holds q.mu.
 func (q *writeQueue) active(key string) (writeJob, bool) {
+	if q.deferredJobs != nil {
+		job, ok := q.jobs[q.deferredJobs.paths[key]]
+		return job, ok
+	}
 	for _, job := range q.jobs {
 		if (!job.Blocked || job.Directory) && job.reserves(key) {
 			return job, true
@@ -105,7 +141,11 @@ func (q *writeQueue) beginEdit(key string) (*os.File, writeJob, error) {
 	if job.Directory {
 		return nil, writeJob{}, errEditDirectory
 	}
-	if job.Key != key || job.Body == "" || job.Source != "" || job.Attempted {
+	if q.deferred != nil && !job.CopyMove && (job.Source == key || job.Key == key && job.Body == "" && !job.RemoveDirectory) {
+		q.held[key] = true
+		return nil, job, nil
+	}
+	if job.Key != key || job.Body == "" || (job.Source != "" && q.deferred == nil) || job.Attempted && q.deferred == nil {
 		return nil, writeJob{}, errWritePending
 	}
 	file, err := os.Open(filepath.Join(q.dir, job.Body))
@@ -119,16 +159,40 @@ func (q *writeQueue) endEdit(key string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	delete(q.held, key)
+	if q.settleAfter != nil {
+		if job, ok := q.active(key); ok && !q.canPublish(job.ID) {
+			q.settleAfter[job.ID] = time.Now().Add(uploadSettleDelay)
+		}
+	}
+	if q.deferred != nil {
+		return
+	}
 	if job, ok := q.active(key); ok && job.Key == key && job.Source == "" && job.Revision == "" && !job.Directory && !job.Attempted {
 		// Give editors time to replace the destination with a newly closed temporary file.
 		job.RetryAt = time.Now().Add(time.Second)
-		q.jobs[job.ID] = job
+		q.setJob(job)
 	}
 }
 
 func (q *writeQueue) changes(dir string) (pendingDirectory bool, jobs []writeJob) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if idx := q.deferredJobs; idx != nil {
+		job := q.jobs[idx.paths[dir]]
+		for id := range idx.dirs[dir] {
+			visible := q.jobs[id]
+			if idx.paths[visible.Key] != id {
+				visible.Key = ""
+			}
+			if idx.paths[visible.Source] != id {
+				visible.Source = ""
+			}
+			if visible.Key != "" || visible.Source != "" {
+				jobs = append(jobs, visible)
+			}
+		}
+		return job.Directory && job.Key == dir, jobs
+	}
 	for _, job := range q.jobs {
 		if job.Directory && job.Key == dir {
 			pendingDirectory = true
@@ -140,6 +204,16 @@ func (q *writeQueue) changes(dir string) (pendingDirectory bool, jobs []writeJob
 	return pendingDirectory, jobs
 }
 
+// pathWithin reports whether key is the root itself or one of its descendants.
+func pathWithin(key, root string) bool {
+	return key == root || strings.HasPrefix(key, root+"/")
+}
+
+// pathsNested reports whether one path is strictly below the other.
+func pathsNested(first, second string) bool {
+	return first != second && (pathWithin(first, second) || pathWithin(second, first))
+}
+
 func parentKey(key string) string {
 	index := strings.LastIndexByte(key, '/')
 	if index < 0 {
@@ -148,8 +222,7 @@ func parentKey(key string) string {
 	return key[:index]
 }
 
-// reserveRename keeps competing mutations away from both paths while the
-// source is staged outside the filesystem mutation lock.
+// reserveRename protects both paths in the queue during a direct move or staging.
 func (q *writeQueue) reserveRename(from, to string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -172,8 +245,15 @@ func (q *writeQueue) releaseRename(from, to string) {
 func (q *writeQueue) enqueue(job writeJob) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if _, exists := q.active(job.Key); exists || q.held[job.Key] || q.held[job.Source] {
+	if q.held[job.Key] || q.held[job.Source] {
 		return errWritePending
+	}
+	if prior, exists := q.active(job.Key); exists {
+		deleted := prior.Source == job.Key || prior.Body == "" && !prior.Directory && !prior.CopyMove
+		if q.deferred == nil || !deleted || job.Source != "" || !job.Directory && !job.Symlink {
+			return errWritePending
+		}
+		job.After = prior.ID
 	}
 	if job.Source != "" {
 		if _, exists := q.active(job.Source); exists {
@@ -181,98 +261,14 @@ func (q *writeQueue) enqueue(job writeJob) error {
 		}
 	}
 	job.ID = rand.Text()
+	if job.Symlink {
+		job.ID = storage.SymlinkPrefix + job.ID
+	}
 	return q.record(job)
 }
 
 // save queues an immutable snapshot. An edit can replace its own queued
 // snapshot while that snapshot has yet to be sent to the provider.
-func (q *writeQueue) save(key, revision, previous string, file *os.File) (string, error) {
-	return q.saveSnapshot(key, previous, func() (writeJob, error) {
-		return q.snapshot(key, revision, file)
-	})
-}
-
-func (q *writeQueue) saveSnapshot(key, previous string, snapshot func() (writeJob, error)) (string, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.journalErr != nil {
-		return "", q.journalErr
-	}
-	job, exists := q.active(key)
-	if exists && (job.ID != previous || job.Attempted || job.Source != "") {
-		return "", errWritePending
-	}
-	if !exists && previous != "" {
-		// An earlier snapshot may already be remote. Reopening the file gets
-		// a new remote revision before any further write.
-		return "", errWritePending
-	}
-	newJob, err := snapshot()
-	if err != nil {
-		return "", err
-	}
-	if exists {
-		newJob.ID = job.ID
-	}
-	if err := q.record(newJob); err != nil {
-		return "", fmt.Errorf("local upload retained at %s: %w", filepath.Join(q.dir, newJob.Body), err)
-	}
-	if exists {
-		q.removeBody(job)
-	}
-	return newJob.ID, nil
-}
-
-func (q *writeQueue) snapshot(key, revision string, file *os.File) (writeJob, error) {
-	info, err := file.Stat()
-	if err != nil {
-		return writeJob{}, err
-	}
-	return q.stage(key, revision, info, nil, func(body *os.File) error {
-		_, err := io.Copy(body, io.NewSectionReader(file, 0, info.Size()))
-		return err
-	})
-}
-
-func (q *writeQueue) stage(key, revision string, info fs.FileInfo, delta *writeDelta, write func(*os.File) error) (writeJob, error) {
-	body, err := os.CreateTemp(q.dir, "upload-*")
-	if err != nil {
-		return writeJob{}, err
-	}
-	if err := q.seal(body, write(body)); err != nil {
-		return writeJob{}, err
-	}
-	return writeJob{ID: rand.Text(), Key: key, Revision: revision, Body: filepath.Base(body.Name()),
-		Size: info.Size(), Modified: info.ModTime(), Delta: delta}, nil
-}
-
-// seal makes a staged file durable before its name goes into the journal.
-func (q *writeQueue) seal(body *os.File, err error) error {
-	if err == nil {
-		err = body.Sync()
-	}
-	err = errors.Join(err, body.Close())
-	if err == nil {
-		err = q.syncDirectory()
-	}
-	if err != nil {
-		os.Remove(body.Name())
-	}
-	return err
-}
-
-func (q *writeQueue) syncDirectory() error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	dir, err := os.Open(q.dir)
-	if err != nil {
-		return err
-	}
-	return errors.Join(dir.Sync(), dir.Close())
-}
-
-// movePending handles an editor's temporary file before its first upload.
 func (q *writeQueue) movePending(from, to, revision string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -317,13 +313,32 @@ func (q *writeQueue) localFile(key string) (*os.File, writeJob, error) {
 	return file, job, err
 }
 
+// setJob and complete update the overlay index under q.mu.
+func (q *writeQueue) setJob(job writeJob) {
+	q.sequence = max(q.sequence, job.Order)
+	if idx := q.deferredJobs; idx != nil {
+		if old, ok := q.jobs[job.ID]; ok {
+			idx.remove(old)
+		}
+		idx.add(job)
+	}
+	q.jobs[job.ID] = job
+	if q.settleAfter != nil && !q.canPublish(job.ID) {
+		q.settleAfter[job.ID] = time.Now().Add(uploadSettleDelay)
+	}
+}
+
 func (q *writeQueue) complete(job writeJob) error {
 	if err := q.updateJournal(func(ctx context.Context) error {
 		return q.journal.Delete(ctx, job.ID)
 	}); err != nil {
 		return err
 	}
+	if q.deferredJobs != nil {
+		q.deferredJobs.remove(job)
+	}
 	delete(q.jobs, job.ID)
+	delete(q.settleAfter, job.ID)
 	delete(q.blockedBy, job.ID)
 	q.removeBody(job)
 	return nil
@@ -331,7 +346,7 @@ func (q *writeQueue) complete(job writeJob) error {
 
 func (q *writeQueue) removeBody(job writeJob) {
 	if job.Body != "" {
-		if err := os.Remove(filepath.Join(q.dir, job.Body)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := q.removeSpoolFile(filepath.Join(q.dir, job.Body)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("FreeSync could not remove staged upload %s: %v", job.Body, err)
 		}
 	}
@@ -381,22 +396,40 @@ func (q *writeQueue) drain(ctx context.Context) {
 // readyJob runs under q.mu. File mutations reserve both ends of a rename
 // through active. A directory stays in the journal until publication succeeds.
 func (q *writeQueue) readyJob(now time.Time) string {
+	if q.uploadsPaused() {
+		return ""
+	}
 	directories := make(map[string]writeJob)
-	for _, job := range q.jobs {
-		if job.Directory {
-			directories[job.Key] = job
+	if q.deferredJobs == nil {
+		for _, job := range q.jobs {
+			if job.Directory {
+				directories[job.Key] = job
+			}
 		}
 	}
 	for id, job := range q.jobs {
-		if job.Blocked || q.running[id] || now.Before(job.RetryAt) ||
-			q.held[job.Key] || q.held[job.Source] {
+		if job.After != "" || job.SourceAfter != "" || !q.canPublish(id) || q.operationHoldsJob(job) || job.Blocked || q.running[id] || now.Before(job.RetryAt) ||
+			q.held[job.Key] || q.held[job.Source] || q.isPinned(job) {
+			continue
+		}
+		if job.RemoveDirectory && q.hasDirectoryDependencies(job) {
 			continue
 		}
 		waiting := false
 		blocker := ""
 		for _, key := range []string{job.Key, job.Source} {
 			for parent := parentKey(key); parent != ""; parent = parentKey(parent) {
-				if folder, ok := directories[parent]; ok {
+				folder := directories[parent]
+				if q.deferredJobs != nil {
+					for version := range q.deferredJobs.versions[parent] {
+						candidate := q.jobs[version]
+						if candidate.Directory && (job.Order == 0 || candidate.Order < job.Order) {
+							folder = candidate
+							break
+						}
+					}
+				}
+				if folder.Directory && (job.Order == 0 || folder.Order < job.Order) {
 					waiting = true
 					if folder.Blocked || folder.Failures > 0 {
 						blocker = parent
@@ -416,11 +449,25 @@ func (q *writeQueue) readyJob(now time.Time) string {
 	return ""
 }
 
+func (q *writeQueue) hasDirectoryDependencies(job writeJob) bool {
+	for _, other := range q.jobs {
+		if other.ID != job.ID && (job.Order == 0 || other.Order < job.Order) &&
+			(other.Key != job.Key && pathWithin(other.Key, job.Key) || other.Source != job.Key && pathWithin(other.Source, job.Key)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (q *writeQueue) process(ctx context.Context, id string) error {
 	q.mu.Lock()
 	if q.journalErr != nil {
 		q.mu.Unlock()
 		return q.journalErr
+	}
+	if q.uploadsPaused() || (q.deferred != nil && !q.deferred.Publishing && len(q.deferred.Batch) == 0) {
+		q.mu.Unlock()
+		return errQueueIdle
 	}
 	if id == "" {
 		id = q.readyJob(time.Now())
@@ -430,30 +477,9 @@ func (q *writeQueue) process(ctx context.Context, id string) error {
 		}
 	}
 	job, ok := q.jobs[id]
-	if !ok || job.Blocked || q.running[id] || q.held[job.Key] || q.held[job.Source] {
+	if !ok || job.After != "" || job.SourceAfter != "" || !q.canPublish(id) || q.operationHoldsJob(job) || job.Blocked || q.running[id] || q.held[job.Key] || q.held[job.Source] || q.isPinned(job) {
 		q.mu.Unlock()
 		return nil
-	}
-	return q.processLocked(ctx, job)
-}
-
-// moveByCopy records the move before making either provider mutation.
-func (q *writeQueue) moveByCopy(ctx context.Context, job writeJob, recorded func()) error {
-	q.mu.Lock()
-	for _, key := range []string{job.Key, job.Source} {
-		if _, pending := q.active(key); pending || q.held[key] {
-			q.mu.Unlock()
-			return errWritePending
-		}
-	}
-	job.ID = rand.Text()
-	job.CopyMove = true
-	if err := q.record(job); err != nil {
-		q.mu.Unlock()
-		return err
-	}
-	if recorded != nil {
-		recorded()
 	}
 	return q.processLocked(ctx, job)
 }
@@ -483,27 +509,52 @@ func (q *writeQueue) processLocked(ctx context.Context, job writeJob) error {
 	err := q.apply(request, job, replay)
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	delete(q.running, id)
+	defer delete(q.running, id)
 	job = q.jobs[id]
-	if q.invalidate != nil {
+	var revision string
+	if err == nil && q.deferred != nil {
+		if q.held[job.Key] || q.held[job.Source] || q.isPinned(job) {
+			// A reopened file can still be staging its successor. Replay the
+			// published snapshot by its commit ID after that writer closes.
+			return nil
+		}
+		if q.needsSuccessorRevision(job) {
+			q.mu.Unlock()
+			revision, err = q.confirmSuccessorRevision(request, job)
+			q.mu.Lock()
+			if err == nil && (q.held[job.Key] || q.held[job.Source] || q.isPinned(job)) {
+				return nil
+			}
+		}
+	}
+	if err == nil && q.committed != nil {
+		q.committed(job, replay)
+	} else if q.invalidate != nil {
 		q.invalidate(job)
 	}
 	switch {
 	case errors.Is(err, storage.ErrNativeMoveUnsupported) && len(job.Tree) == 0:
 		return errors.Join(err, q.complete(job))
 	case err == nil:
-		if err := q.complete(job); err != nil {
+		var err error
+		if q.deferred != nil {
+			err = q.completeWithSuccessors(job, revision)
+		} else {
+			err = q.complete(job)
+		}
+		if err != nil {
 			return err
 		}
 		q.report(job, "committed")
 		return nil
-	case errors.Is(err, storage.ErrFileChanged), errors.Is(err, storage.ErrUploadTooLarge), errors.Is(err, fs.ErrPermission), errors.Is(err, storage.ErrNativeMoveUnsupported), job.Directory && errors.Is(err, fs.ErrExist):
+	case writeNeedsAttention(err):
 		job.Blocked = true
+		job.Conflict = errors.Is(err, storage.ErrFileChanged) || errors.Is(err, fs.ErrExist)
 		if persistErr := q.record(job); persistErr != nil {
 			return errors.Join(err, persistErr)
 		}
 		state := "blocked"
-		if errors.Is(err, storage.ErrFileChanged) || errors.Is(err, fs.ErrExist) {
+		if job.Conflict {
 			state = "conflicted"
 		}
 		q.report(job, state)
@@ -515,7 +566,7 @@ func (q *writeQueue) processLocked(ctx context.Context, job writeJob) error {
 		if ctx.Err() == nil {
 			job.Failures++
 			delay := min(time.Minute, (5*time.Second)<<min(job.Failures-1, 4))
-			job.RetryAt = time.Now().Add(delay)
+			job.RetryAt = time.Now().Add(delay/2 + mathrand.N(delay/2))
 			if persistErr := q.record(job); persistErr != nil {
 				return errors.Join(err, persistErr)
 			}
@@ -525,73 +576,28 @@ func (q *writeQueue) processLocked(ctx context.Context, job writeJob) error {
 	}
 }
 
-type copyMoveRemote interface {
-	CanCopyMove(int64) bool
-	CopyMove(context.Context, string, string, string, string, string, bool) error
-	FinishCopyMove(context.Context, string, string, string, string) error
-}
-
-func (q *writeQueue) applyCopyMove(ctx context.Context, job writeJob, replay bool) error {
-	remote, ok := q.remote.(copyMoveRemote)
-	if !ok {
-		// Retain the job if the drive was reopened with a different backend.
-		return fs.ErrPermission
-	}
-	if len(job.Tree) > 0 {
-		return q.applyTreeMove(ctx, remote, job, replay)
-	}
-	if !job.Copied {
-		if err := remote.CopyMove(ctx, job.Source, job.SourceRevision, job.Key, job.Revision, job.ID, replay); err != nil {
-			return err
-		}
-		job.Copied = true
-		q.mu.Lock()
-		err := q.record(job)
-		q.mu.Unlock()
-		if err != nil {
-			return err
-		}
-	}
-	return remote.FinishCopyMove(ctx, job.Source, job.SourceRevision, job.Key, job.ID)
-}
-
-func (q *writeQueue) applyTreeMove(ctx context.Context, remote copyMoveRemote, job writeJob, replay bool) error {
-	checker, ok := remote.(interface {
-		CheckDirectoryMoveSource(context.Context, string) error
-	})
-	if !ok {
-		return fs.ErrPermission
-	}
-	count := len(job.Tree)
-	// Copy everything before deleting any source object.
-	for job.TreeProgress < 2*count {
-		index := job.TreeProgress % count
-		item := job.Tree[index]
-		id := fmt.Sprintf("%s-%d", job.ID, index)
-		var err error
-		if job.TreeProgress < count {
-			err = remote.CopyMove(ctx, item.Source, item.Revision, item.Destination, "", id, replay)
-		} else {
-			err = remote.FinishCopyMove(ctx, item.Source, item.Revision, item.Destination, id)
-		}
-		if err != nil {
-			return fmt.Errorf("move %q to %q: %w", item.Source, item.Destination, err)
-		}
-		job.TreeProgress++
-		q.mu.Lock()
-		err = q.record(job)
-		q.mu.Unlock()
-		if err != nil {
-			return err
-		}
-		replay = false
-	}
-	return checker.CheckDirectoryMoveSource(ctx, job.Source)
+func writeNeedsAttention(err error) bool {
+	return errors.Is(err, storage.ErrFileChanged) || errors.Is(err, storage.ErrUploadTooLarge) ||
+		errors.Is(err, storage.ErrNativeMoveUnsupported) || errors.Is(err, managed.ErrSessionExpired) ||
+		errors.Is(err, fs.ErrExist) || errors.Is(err, fs.ErrInvalid) || storage.PermanentFailure(err)
 }
 
 func (q *writeQueue) apply(ctx context.Context, job writeJob, replay bool) error {
 	if job.CopyMove {
 		return q.applyCopyMove(ctx, job, replay)
+	}
+	if job.RemoveDirectory {
+		remote, ok := q.remote.(interface {
+			RemoveDirectoryRevision(context.Context, string, string) error
+		})
+		if !ok {
+			return fs.ErrPermission
+		}
+		err := remote.RemoveDirectoryRevision(ctx, job.Key, job.Revision)
+		if errors.Is(err, storage.ErrDirectoryNotEmpty) {
+			return storage.ErrFileChanged
+		}
+		return err
 	}
 	if job.Directory {
 		if remote, ok := q.remote.(interface {
@@ -619,25 +625,57 @@ func (q *writeQueue) apply(ctx context.Context, job writeJob, replay bool) error
 		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() != job.Size {
-		return fmt.Errorf("staged upload %q has an unexpected type or size", job.Body)
+		return fmt.Errorf("staged upload %q has an unexpected type or size: %w", job.Body, storage.ErrIntegrity)
 	}
+	if job.Checksum != "" {
+		checksum, err := stagedChecksum(body, job.Size)
+		if err != nil {
+			return err
+		}
+		if checksum != job.Checksum {
+			return fmt.Errorf("staged upload %q checksum mismatch: %w", job.Body, storage.ErrIntegrity)
+		}
+	}
+	ctx = storage.WithUploadCheckpoint(ctx, job.UploadID, func(id string) error {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		current := q.jobs[job.ID]
+		current.UploadID = id
+		return q.record(current)
+	})
 	if job.Delta != nil {
 		return q.applyDelta(ctx, job, body)
 	}
-	if remote, ok := q.remote.(interface {
-		CommitReplacement(context.Context, string, string, string, io.ReadSeeker, func(int64, int64)) error
-	}); ok {
-		err = remote.CommitReplacement(ctx, job.Key, job.Revision, job.ID, body, q.uploadProgress(job))
-	} else {
-		err = q.remote.CommitWrite(ctx, job.Key, job.Revision, job.ID, replay, body)
-	}
-	if err != nil {
+	if err := q.upload(ctx, job, replay, body); err != nil {
 		return err
 	}
 	if job.Source != "" {
 		return q.remote.CommitDelete(ctx, job.Source, job.SourceRevision)
 	}
 	return nil
+}
+
+func (q *writeQueue) upload(ctx context.Context, job writeJob, replay bool, body io.ReadSeeker) error {
+	if job.Symlink {
+		if remote, ok := q.remote.(interface {
+			CommitSymlink(context.Context, string, string, string, []byte) error
+		}); ok {
+			target, err := io.ReadAll(io.LimitReader(body, storage.MaxSymlinkSize+1))
+			if err != nil {
+				return err
+			}
+			if !storage.ValidSymlinkTarget(string(target)) {
+				return fs.ErrInvalid
+			}
+			return remote.CommitSymlink(ctx, job.Key, job.Revision, job.ID, target)
+		}
+	}
+	if remote, ok := q.remote.(interface {
+		CommitReplacement(context.Context, string, string, string, io.ReadSeeker, func(int64, int64)) error
+	}); ok {
+		return remote.CommitReplacement(ctx, job.Key, job.Revision, job.ID, body, q.uploadProgress(job))
+	}
+	return q.remote.CommitWrite(ctx, job.Key, job.Revision, job.ID, replay, body)
 }
 
 func (q *writeQueue) report(job writeJob, state string) {

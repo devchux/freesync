@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -72,6 +73,22 @@ func DriveEntries(prefix string, objects []storage.Object) []DriveEntry {
 	return entries
 }
 
+// DirectoryInfo resolves timestamps hidden by delimiter-based listings.
+func (s *Storage) DirectoryInfo(ctx context.Context, prefix string) (storage.FileInfo, error) {
+	switch backend := s.backend.(type) {
+	case *storage.S3:
+		return backend.DirectoryInfo(ctx, prefix)
+	case *storage.AzureBlob:
+		info, err := backend.Stat(ctx, prefix)
+		if errors.Is(err, fs.ErrNotExist) {
+			return storage.FileInfo{}, nil
+		}
+		return info, err
+	default:
+		return storage.FileInfo{}, nil
+	}
+}
+
 func (s *Storage) Stat(ctx context.Context, key string) (storage.FileInfo, error) {
 	return s.backend.Stat(ctx, key)
 }
@@ -103,4 +120,9 @@ func (s *Storage) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 		return backend.Get(ctx, key)
 	}
 	return nil, errors.New("streaming is unavailable for this storage backend")
+}
+
+// SymlinkMetadataInStat reports whether directory listings need a metadata lookup to identify links.
+func (s *Storage) SymlinkMetadataInStat() bool {
+	return s.WritableMount()
 }

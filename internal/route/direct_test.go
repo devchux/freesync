@@ -12,7 +12,21 @@ func TestDirectRoutes(t *testing.T) {
 			_, _ = w.Write([]byte(name))
 		}
 	}
-	handler := Direct(respond("provider"), respond("connections"), respond("save"), respond("test"), respond("mount"), respond("status"), respond("browse"), respond("preview"), respond("upload"), respond("folder"), respond("delete"), respond("transfer"), respond("serve"))
+	handler := Direct(DirectHandlers{
+		Provider:       respond("provider"),
+		Connections:    respond("connections"),
+		Save:           respond("save"),
+		Test:           respond("test"),
+		Mount:          respond("mount"),
+		MountStatus:    respond("status"),
+		Browse:         respond("browse"),
+		PreviewFile:    respond("preview"),
+		UploadFile:     respond("upload"),
+		CreateFolder:   respond("folder"),
+		DeleteEntry:    respond("delete"),
+		CreateTransfer: respond("transfer"),
+		ServeTransfer:  respond("serve"),
+	})
 	for _, tc := range []struct {
 		method, path, want string
 	}{

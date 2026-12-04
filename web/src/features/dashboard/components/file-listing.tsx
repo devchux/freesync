@@ -1,6 +1,6 @@
-import { Eye, Grid2X2, List, Trash2 } from "lucide-react";
+import { Eye, Grid2X2, List, RotateCcw, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
-import { Link, useSearchParams, type To } from "react-router-dom";
+import { Link, type To } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -13,22 +13,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatFileSize, mediaPreviewType, type FileView } from "@/features/dashboard/lib/files";
+import { formatFileSize, mediaPreviewType, type FileView, type Selection } from "@/features/dashboard/lib/files";
 import type { SavedConnection } from "../types";
-import { FileActions, type FileAction, type Selection } from "./file-actions";
+import { FileActions, type FileAction } from "./file-actions";
 import { FileThumbnail, FileVisual } from "./file-visual";
-
-export function useFileView() {
-  const [params, setParams] = useSearchParams();
-  const view: FileView = params.get("view") === "list" ? "list" : "grid";
-  function setView(next: FileView) {
-    const search = new URLSearchParams(params);
-    if (next === "list") search.set("view", "list");
-    else search.delete("view");
-    setParams(search, { replace: true });
-  }
-  return { view, setView };
-}
 
 export function FileViewToggle({ view, setView }: {
   view: FileView;
@@ -75,12 +63,15 @@ type ListingItem = Selection & {
   canPreview?: boolean;
 };
 
-export function FileListing<T extends ListingItem>({ items, view, label, onOpen, onDelete }: {
+export function FileListing<T extends ListingItem>({ items, view, label, onOpen, onDelete, onRestore, onVersions, permanent }: {
   items: T[];
   view: FileView;
   label: string;
   onOpen: (kind: "preview" | "download" | "info", item: T) => void;
   onDelete: (items: T[]) => void;
+  onRestore?: (items: T[]) => void;
+  onVersions?: (item: T) => void;
+  permanent?: boolean;
 }) {
   const id = useId();
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -127,8 +118,11 @@ export function FileListing<T extends ListingItem>({ items, view, label, onOpen,
             />
             <span id={`${id}-select-all`}>Select All</span>
           </Label>
+          {onRestore && deletable.length > 0 && <Button variant="outline" onClick={() => onRestore(deletable)}>
+            <RotateCcw aria-hidden="true" data-icon="inline-start" /> Restore
+          </Button>}
           {deletable.length > 0 && <Button variant="destructive" onClick={() => onDelete(deletable)}>
-            <Trash2 aria-hidden="true" data-icon="inline-start" /> Delete
+            <Trash2 aria-hidden="true" data-icon="inline-start" /> {permanent ? "Delete permanently" : "Delete"}
           </Button>}
         </div>
       )}
@@ -166,7 +160,7 @@ export function FileListing<T extends ListingItem>({ items, view, label, onOpen,
               <li key={item.id} className="relative min-w-0 pt-7">
                 {selecting && <div className="absolute start-2 top-2">{itemCheckbox(item)}</div>}
                 <div className="absolute end-0 top-0">
-                  <FileActions {...item} onAction={({ kind }) => handleAction(kind, item)} />
+                  <FileActions {...item} onVersions={onVersions && !item.entry.directory ? () => onVersions(item) : undefined} permanent={permanent} onRestore={onRestore && item.canDelete !== false ? () => onRestore([item]) : undefined} onAction={({ kind }) => handleAction(kind, item)} />
                 </div>
                 {entry.directory && item.href ? (
                   <Link
@@ -255,7 +249,7 @@ export function FileListing<T extends ListingItem>({ items, view, label, onOpen,
                     <TableCell className="px-3 text-end text-muted-foreground tabular-nums">
                       {entry.directory ? "—" : formatFileSize(entry.size)}
                     </TableCell>
-                    <TableCell><FileActions {...item} onAction={({ kind }) => handleAction(kind, item)} /></TableCell>
+                    <TableCell><FileActions {...item} onVersions={onVersions && !item.entry.directory ? () => onVersions(item) : undefined} permanent={permanent} onRestore={onRestore && item.canDelete !== false ? () => onRestore([item]) : undefined} onAction={({ kind }) => handleAction(kind, item)} /></TableCell>
                   </TableRow>
                 );
               })}

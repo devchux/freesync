@@ -335,6 +335,7 @@ export function FilesPage({ drives, writableDrives = [], connections = [], trash
         <FileActionDialog
           action={{ ...action.item, kind: action.kind }}
           connectionId={action.item.connection?.id}
+          downloadURL={!action.item.connection && drives ? managedFileURL(action.item, "download") : undefined}
           previewURL={!action.item.connection ? managedFileURL(action.item, "preview") : undefined}
           passphrase={action.item.connection && passphrases.current.get(action.item.connection.id)}
           onClose={() => setAction(undefined)}

@@ -269,19 +269,26 @@ func TestLocalDashboardWorkflows(t *testing.T) {
 		providerMu.Lock()
 		objects["/browse-bucket/clip.webm"] = []byte("mock video")
 		providerMu.Unlock()
-		previewRequest, err := http.NewRequest("GET", ui.URL+transferURL("clip.webm", false, true), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		previewRequest.Header.Set("Range", "bytes=5-9")
-		previewResponse, err := client.Do(previewRequest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		previewBytes, err := io.ReadAll(previewResponse.Body)
-		previewResponse.Body.Close()
-		if err != nil || previewResponse.StatusCode != 206 || previewResponse.Header.Get("Content-Type") != "video/webm" || string(previewBytes) != "video" {
-			t.Fatalf("unexpected video range: %d %q (%v)", previewResponse.StatusCode, previewBytes, err)
+		for _, sample := range []struct {
+			key, byteRange, mime, contents string
+		}{
+			{"clip.webm", "bytes=5-9", "video/webm", "video"},
+			{"reports/Invoices/invoice.txt", "bytes=0-6", "application/octet-stream", "invoice"},
+		} {
+			previewRequest, err := http.NewRequest("GET", ui.URL+transferURL(sample.key, false, true), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			previewRequest.Header.Set("Range", sample.byteRange)
+			previewResponse, err := client.Do(previewRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			previewBytes, err := io.ReadAll(previewResponse.Body)
+			previewResponse.Body.Close()
+			if err != nil || previewResponse.StatusCode != 206 || previewResponse.Header.Get("Content-Type") != sample.mime || string(previewBytes) != sample.contents {
+				t.Fatalf("unexpected preview range for %s: %d %q (%v)", sample.key, previewResponse.StatusCode, previewBytes, err)
+			}
 		}
 		jsonRequest("DELETE", "/api/direct/files", map[string]any{
 			"connectionId": connectionID("Browse"), "path": "reports/Invoices", "directory": true,

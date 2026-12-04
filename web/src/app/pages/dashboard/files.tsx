@@ -1,16 +1,16 @@
-import { ArrowUp, ChevronDown, KeyRound, RefreshCw } from "lucide-react";
+import { ArrowUp, KeyRound, RefreshCw, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { StatusMessage } from "@/components/ui/status";
-import { loadManagedInventory, managedItem } from "@/features/dashboard/api/drives";
+import { loadManagedDirectory, loadManagedInventory, managedItem } from "@/features/dashboard/api/drives";
 import { FileInfoDialog, type ItemDetails } from "@/features/dashboard/components/file-info";
-import { deleteConnectionItem } from "@/features/dashboard/api/files";
+import { browseConnection, deleteConnectionItem } from "@/features/dashboard/api/files";
 import { DeleteItemsDialog, FileActionDialog } from "@/features/dashboard/components/file-actions";
 import { useFileView } from "@/features/dashboard/hooks/file-view";
-import { TrashListing } from "@/features/dashboard/components/trash";
+import { FileVersionsDialog } from "@/features/dashboard/components/file-versions";
 import { FileListing, FileViewToggle } from "@/features/dashboard/components/file-listing";
 import { driveURL, storageFilesURL } from "@/utils/urls";
 import { api } from "@/lib/axios";
@@ -30,13 +30,23 @@ const orders = ["Name (A–Z)", "Name (Z–A)", "Date created (newest)", "Date m
 type Order = typeof orders[number];
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-async function loadItems(drives: readonly string[] | undefined, signal: AbortSignal, trash: boolean): Promise<InventoryItem[]> {
+async function loadItems(drives: readonly string[] | undefined, signal: AbortSignal, trash: boolean, scope: string | null, folder: string): Promise<InventoryItem[]> {
   if (!drives) {
-    const { data } = await api.get<(Omit<FileEntry, "name"> & { storage: string; path: string })[]>(`${DIRECT_API}/catalog`, { signal });
+    const { data } = await api.get<(Omit<FileEntry, "name"> & { storage: string; path: string })[]>(`${DIRECT_API}/catalog`, { signal, params: scope === null ? undefined : { storage: scope, folder } });
     return data.map(({ storage, ...entry }) => inventoryItem(entry, storage));
   }
-  const sources = await Promise.all(drives.map(async (drive) => {
-    const objects = await loadManagedInventory(drive, signal, trash ? ".Trashes/" : undefined);
+  const sources = await Promise.all(drives.filter((drive) => scope === null || drive === scope).map(async (drive) => {
+    if (!trash) {
+      const entries: InventoryItem[] = [];
+      let cursor = "";
+      do {
+        const page = await loadManagedDirectory(drive, folder, cursor, signal);
+        entries.push(...page.Objects.map((object) => managedItem(drive, object)));
+        cursor = page.Next;
+      } while (cursor);
+      return entries;
+    }
+    const objects = await loadManagedInventory(drive, signal, ".Trashes/");
     const entries = new Map<string, InventoryItem>(objects.map((object) => [object.Key, managedItem(drive, object)]));
     for (const { Key } of objects) {
       for (let slash = Key.indexOf("/"); slash >= 0; slash = Key.indexOf("/", slash + 1)) {
@@ -63,27 +73,36 @@ export function FilesPage({ drives, writableDrives = [], connections = [], trash
   const folder = params.get("folder") ?? "";
   const queryClient = useQueryClient();
   const [action, setAction] = useState<{ kind: "info" | "preview" | "download"; item: InventoryItem }>();
+  const [versionItem, setVersionItem] = useState<InventoryItem>();
   const [deleteItems, setDeleteItems] = useState<InventoryItem[]>();
+  const [restoreItems, setRestoreItems] = useState<InventoryItem[]>();
+  const [emptyStorage, setEmptyStorage] = useState<string>();
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState("All items");
   const [dateField, setDateField] = useState<"modified" | "created">("modified");
   const [period, setPeriod] = useState("Any date");
   const [order, setOrder] = useState<Order>(orders[0]);
-  const [limit, setLimit] = useState(pageSize);
+  const [pagination, setPagination] = useState({ scope, folder, page: 1 });
   const listing = useQuery({
-    queryKey: ["files-inventory", drives ?? "catalog", trash],
-    queryFn: ({ signal }) => loadItems(drives, signal, trash),
+    queryKey: ["files-inventory", drives ?? "catalog", trash, scope, folder],
+    queryFn: ({ signal }) => loadItems(drives, signal, trash, scope, folder),
     enabled: !trash || drives !== undefined,
   });
 
   const passphrases = useRef(new Map<string, string>());
+  const visibleConnections = scope === null ? connections : [];
   const remote = useQueries({
-    queries: connections.map((connection) => ({
+    queries: visibleConnections.map((connection) => ({
       queryKey: ["files-inventory", "connection", connection.id, trash],
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const passphrase = passphrases.current.get(connection.id);
+        if (!trash) {
+          const entries = await browseConnection(connection.id, "", passphrase, signal);
+          return entries.map((entry) => ({ storage: connection.name, path: entry.name, entry, connection }));
+        }
         const { data } = await api.post<InventoryEntry[]>(
           `${DIRECT_API}/connections/${encodeURIComponent(connection.id)}/inventory`,
-          { passphrase: passphrases.current.get(connection.id) ?? "", trash },
+          { passphrase: passphrase ?? "", trash },
           { signal },
         );
         return data.map((entry) => ({ ...inventoryItem(entry, connection.name), connection }));
@@ -94,15 +113,14 @@ export function FilesPage({ drives, writableDrives = [], connections = [], trash
   });
   const allItems = [...(listing.data ?? []), ...remote.flatMap((source) => source.data ?? [])];
   const items = allItems.filter(({ path }) => trash
-    ? /^\.Trashes\/\d+\/.+/.test(path)
+    ? /^\.Trashes\/\d+\/[^/]+$/.test(path)
     : path !== ".Trashes" && !path.startsWith(".Trashes/"));
   const pending = ((!trash || drives !== undefined) && listing.isPending) || remote.some((source) => source.isPending);
   const refreshing = listing.isFetching || remote.some((source) => source.isFetching);
   const failed = listing.isError || remote.some((source) => source.isError);
 
   const cutoff = Date.now() - (period === "Last 7 days" ? 7 : 30) * 86_400_000;
-  const matching = items.filter(({ entry, storage, path, connection }) =>
-    (scope === null || (!connection && storage === scope && path.startsWith(`${folder}/`))) &&
+  const matching = items.filter(({ entry }) =>
     entry.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()) &&
     (kind === "All items" || entry.directory === (kind === "Folders")) &&
     (period === "Any date" || Date.parse(entry[dateField] ?? "") >= cutoff)
@@ -129,16 +147,20 @@ export function FilesPage({ drives, writableDrives = [], connections = [], trash
     return `?${next}`;
   }
 
-  const visible = matching.slice(0, limit).map((item) => ({
+  const totalPages = Math.max(1, Math.ceil(matching.length / pageSize));
+  const page = pagination.scope === scope && pagination.folder === folder ? Math.min(pagination.page, totalPages) : 1;
+  const offset = (page - 1) * pageSize;
+  const goToPage = (page: number) => setPagination({ scope, folder, page });
+  const visible = matching.slice(offset, offset + pageSize).map((item) => ({
     ...item,
     id: JSON.stringify([item.connection?.id, item.storage, item.path, item.entry.directory]),
     location: `${item.storage} · ${item.path}`,
-    href: item.connection
+    href: trash ? undefined : item.connection
       ? { pathname: storageFilesURL(item.connection.id), ...folderSearch(item.path, view) }
       : folderURL(item.storage, item.path),
     passphrase: item.connection && passphrases.current.get(item.connection.id),
     canTransfer: Boolean(item.connection || (drives && !item.entry.directory)),
-    canPreview: Boolean(item.connection),
+    canPreview: Boolean(item.connection || drives),
     canDelete: Boolean(item.connection || writableDrives.includes(item.storage)),
   }));
 
@@ -151,7 +173,7 @@ export function FilesPage({ drives, writableDrives = [], connections = [], trash
     for (const source of remote) void source.refetch();
   }
 
-  const connectionErrors = connections.map((connection, index) => {
+  const connectionErrors = visibleConnections.map((connection, index) => {
     const source = remote[index];
     if (!source.isError) return null;
     return (
@@ -178,32 +200,22 @@ export function FilesPage({ drives, writableDrives = [], connections = [], trash
     );
   });
 
+  const invalidateInventory = () => queryClient.invalidateQueries({ queryKey: ["files-inventory"] });
+  const trashGroups = new Map<string, InventoryItem[]>();
   if (trash) {
-    return (
-      <TrashListing
-        items={items}
-        writableDrives={writableDrives}
-        pending={pending}
-        refreshing={refreshing}
-        failed={failed}
-        refresh={refreshFiles}
-        connectionErrors={connectionErrors}
-        remove={async (item) => {
-          if (item.connection) {
-            await deleteConnectionItem(item, item.connection.id, passphrases.current.get(item.connection.id));
-          } else {
-            await api.delete(managedFileURL(item, item.entry.directory ? "directory" : "file"));
-          }
-        }}
-        onRemoved={() => queryClient.invalidateQueries({ queryKey: ["files-inventory"] })}
-      />
-    );
+    for (const item of items) {
+      if (!item.connection && !writableDrives.includes(item.storage)) continue;
+      const key = JSON.stringify([item.connection?.id, item.storage]);
+      const group = trashGroups.get(key) ?? [];
+      group.push(item);
+      trashGroups.set(key, group);
+    }
   }
 
   return (
     <section className="grid gap-5">
       <header className="dashboard-heading flex flex-wrap items-center justify-between gap-3">
-        <h1>Files</h1>
+        <h1>{trash ? "Trash" : "Files"}</h1>
         <div className="flex flex-wrap items-center gap-2">
           <FileViewToggle view={view} setView={setView} />
           <Button variant="outline" disabled={refreshing} onClick={refreshFiles}>
@@ -223,50 +235,64 @@ export function FilesPage({ drives, writableDrives = [], connections = [], trash
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr]">
         <label className="grid gap-1.5 text-sm font-medium">
           Search
-          <Input type="search" className="min-h-11" value={search} onChange={(event) => { setSearch(event.target.value); setLimit(pageSize); }} />
+          <Input type="search" className="min-h-11" value={search} onChange={(event) => { setSearch(event.target.value); goToPage(1); }} />
         </label>
         <label className="grid gap-1.5 text-sm font-medium">
           Kind
-          <select className={selectStyle} value={kind} onChange={(event) => { setKind(event.target.value); setLimit(pageSize); }}>
+          <select className={selectStyle} value={kind} onChange={(event) => { setKind(event.target.value); goToPage(1); }}>
             {["All items", "Files", "Folders"].map((value) => <option key={value}>{value}</option>)}
           </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium">
           Filter date by
-          <select className={selectStyle} value={dateField} onChange={(event) => { setDateField(event.target.value === "created" ? "created" : "modified"); setLimit(pageSize); }}>
+          <select className={selectStyle} value={dateField} onChange={(event) => { setDateField(event.target.value === "created" ? "created" : "modified"); goToPage(1); }}>
             <option value="modified">Date modified</option>
             <option value="created">Date created</option>
           </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium">
           Date range
-          <select className={selectStyle} value={period} onChange={(event) => { setPeriod(event.target.value); setLimit(pageSize); }}>
+          <select className={selectStyle} value={period} onChange={(event) => { setPeriod(event.target.value); goToPage(1); }}>
             {["Any date", "Last 7 days", "Last 30 days"].map((value) => <option key={value}>{value}</option>)}
           </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium">
           Sort by
-          <select className={selectStyle} value={order} onChange={(event) => { setOrder(event.target.value as Order); setLimit(pageSize); }}>
+          <select className={selectStyle} value={order} onChange={(event) => { setOrder(event.target.value as Order); goToPage(1); }}>
             {orders.map((value) => <option key={value}>{value}</option>)}
           </select>
         </label>
       </div>
-      {pending && <StatusMessage loading title="Loading files…" />}
+      {pending && <StatusMessage loading title={trash ? "Loading Trash…" : "Loading files…"} />}
       {listing.isError && <StatusMessage error title={drives ? "Couldn’t load shared drive files" : "Couldn’t load the local catalog"} />}
       {connectionErrors}
       {!pending && !matching.length && (items.length > 0 || !failed) && (
-        <StatusMessage title={items.length ? "No matching items" : "No files or folders yet"} />
+        <StatusMessage title={items.length ? "No matching items" : trash ? "Trash is empty" : "No files or folders yet"} />
       )}
+      {trash && [...trashGroups].map(([key, group]) => (
+        <div key={key} className="flex flex-wrap items-center gap-3">
+          <span className="text-sm">{group[0].storage}</span>
+          <Button variant="outline" disabled={refreshing} onClick={() => {
+            setEmptyStorage(group[0].storage);
+            setDeleteItems(group);
+          }}>
+            <Trash2 aria-hidden="true" data-icon="inline-start" /> Empty Trash
+          </Button>
+        </div>
+      ))}
       {matching.length > 0 && (
         <div className="grid gap-3">
           <p aria-live="polite" className="text-sm text-muted-foreground">
-            {Math.min(limit, matching.length)} of {matching.length} {matching.length === 1 ? "item" : "items"}
+            {offset + 1}–{Math.min(offset + pageSize, matching.length)} of {matching.length} {matching.length === 1 ? "item" : "items"}
           </p>
           <FileListing
-            key={JSON.stringify([scope, folder, search, kind, dateField, period])}
+            key={JSON.stringify([scope, folder, search, kind, dateField, period, order, page])}
             items={visible}
             view={view}
-            label="Files and folders"
+            label={trash ? "Trash files and folders" : "Files and folders"}
+            permanent={trash}
+            onVersions={drives && !trash ? setVersionItem : undefined}
+            onRestore={trash ? setRestoreItems : undefined}
             onOpen={(kind, item) => {
               if (kind === "download" && !item.connection) {
                 const link = document.createElement("a");
@@ -278,6 +304,10 @@ export function FilesPage({ drives, writableDrives = [], connections = [], trash
               }
             }}
             onDelete={(targets) => {
+              if (trash) {
+                setDeleteItems(targets);
+                return;
+              }
               const folders = new Set(targets.filter((item) => item.connection && item.entry.directory)
                 .map((item) => JSON.stringify([item.connection?.id, item.path])));
               setDeleteItems(targets.filter((item) => {
@@ -289,27 +319,55 @@ export function FilesPage({ drives, writableDrives = [], connections = [], trash
               }));
             }}
           />
-          {matching.length > limit && <Button variant="outline" className="justify-self-start" onClick={() => setLimit(limit + pageSize)}><ChevronDown aria-hidden="true" data-icon="inline-start" /> Load more</Button>}
+          {totalPages > 1 && (
+            <nav aria-label="Pagination" className="flex flex-wrap items-center gap-3">
+              <Button variant="outline" disabled={page === 1} onClick={() => goToPage(page - 1)}>Previous</Button>
+              <span aria-live="polite" className="text-sm">Page {page} of {totalPages}</span>
+              <Button variant="outline" disabled={page === totalPages} onClick={() => goToPage(page + 1)}>Next</Button>
+            </nav>
+          )}
         </div>
       )}
+      {versionItem && <FileVersionsDialog item={versionItem} drive={versionItem.storage}
+        writable={writableDrives.includes(versionItem.storage)} onClose={() => setVersionItem(undefined)} />}
       {action?.kind === "info" && <FileInfoDialog {...action.item} onClose={() => setAction(undefined)} />}
-      {action && action.kind !== "info" && action.item.connection && (
+      {action && action.kind !== "info" && (
         <FileActionDialog
           action={{ ...action.item, kind: action.kind }}
-          connectionId={action.item.connection.id}
-          passphrase={passphrases.current.get(action.item.connection.id)}
+          connectionId={action.item.connection?.id}
+          previewURL={!action.item.connection ? managedFileURL(action.item, "preview") : undefined}
+          passphrase={action.item.connection && passphrases.current.get(action.item.connection.id)}
           onClose={() => setAction(undefined)}
         />
       )}
       {deleteItems && (
         <DeleteItemsDialog
           items={deleteItems}
-          recursive={!drives}
+          recursive={trash || !drives}
+          permanent={trash}
+          emptyStorage={emptyStorage}
           removeItem={(item) => item.connection
             ? deleteConnectionItem(item, item.connection.id, passphrases.current.get(item.connection.id))
-            : api.delete(managedFileURL(item, item.entry.directory ? "directory" : "file"))}
-          onClose={() => setDeleteItems(undefined)}
-          onDeleted={() => queryClient.invalidateQueries({ queryKey: ["files-inventory"] })}
+            : trash ? api.delete(managedFileURL(item, "trash-item"), { params: { directory: item.entry.directory } })
+              : api.delete(managedFileURL(item, item.entry.directory ? "directory" : "file"))}
+          onClose={() => { setDeleteItems(undefined); setEmptyStorage(undefined); }}
+          onDeleted={invalidateInventory}
+        />
+      )}
+      {restoreItems && (
+        <DeleteItemsDialog
+          items={restoreItems}
+          restoring
+          removeItem={(item) => item.connection
+            ? api.post(`${DIRECT_API}/files/restore-trash`, {
+                connectionId: item.connection.id,
+                passphrase: passphrases.current.get(item.connection.id),
+                path: item.path,
+                directory: item.entry.directory,
+              })
+            : api.post(managedFileURL(item, "trash-item"), undefined, { params: { directory: item.entry.directory } })}
+          onClose={() => setRestoreItems(undefined)}
+          onDeleted={invalidateInventory}
         />
       )}
     </section>

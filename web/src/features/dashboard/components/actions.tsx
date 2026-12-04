@@ -38,7 +38,7 @@ export function DriveActions({ drive, onChanged }: { drive: Row; onChanged: () =
         {browsing ? <Folder aria-hidden="true" data-icon="inline-start" /> : <FolderOpen aria-hidden="true" data-icon="inline-start" />}
         {browsing ? "Hide files" : "Browse files"}
       </Button>
-      {browsing && <ManagedFiles drive={drive.name} />}
+      {browsing && <ManagedFiles drive={drive.name} writable={drive.access !== "Read only"} />}
       <a href={localMountURL(window.location.origin, drive.name, drive.access !== "Read only")} className="underline underline-offset-4">Mount on this computer</a>
       <a href={driveURL(drive.name, "export")} download={`${drive.name}.tar`} className="underline underline-offset-4">Export files</a>
       {drive.owner && <DriveAccess drive={drive.name} />}

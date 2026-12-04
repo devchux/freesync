@@ -37,14 +37,6 @@ type fileTransfer struct {
 	cachePath string
 }
 
-var previewTypes = map[string]string{
-	".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-	".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif",
-	".bmp": "image/bmp", ".ico": "image/x-icon", ".svg": "image/svg+xml",
-	".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
-	".mov": "video/quicktime", ".ogv": "video/ogg",
-}
-
 func (d *dashboardStorage) openFileAction(w http.ResponseWriter, r *http.Request) (fileAction, *service.Storage, string) {
 	var item fileAction
 	if !localJSON(w, r, &item) {
@@ -140,7 +132,7 @@ func (d *dashboardStorage) createTransfer(w http.ResponseWriter, r *http.Request
 	}
 	transfer := fileTransfer{store: store, item: item, cachePath: cachePath, until: time.Now().Add(time.Hour)}
 	if item.Preview {
-		transfer.mime = previewTypes[strings.ToLower(path.Ext(item.Path))]
+		transfer.mime = storage.PreviewContentType(item.Path)
 		if item.Directory || transfer.mime == "" {
 			http.Error(w, "Preview unavailable for this file type", http.StatusUnsupportedMediaType)
 			return
@@ -346,3 +338,30 @@ func (f *remoteFile) Seek(offset int64, whence int) (int64, error) {
 type readerFunc func([]byte) (int, error)
 
 func (read readerFunc) Read(p []byte) (int, error) { return read(p) }
+
+func (d *dashboardStorage) restoreTrash(w http.ResponseWriter, r *http.Request) {
+	d.fileMutations.Lock()
+	defer d.fileMutations.Unlock()
+	item, store, cachePath := d.openFileAction(w, r)
+	if store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	err := store.RestoreTrash(ctx, item.Path, item.Directory)
+	if disk, openErr := cache.OpenDisk(cachePath); openErr == nil {
+		invalidateBrowserMetadata(disk, item.Path)
+		invalidateBrowserMetadata(disk, path.Base(item.Path))
+		disk.Close()
+	}
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, fs.ErrInvalid):
+		http.Error(w, "Invalid Trash item", http.StatusBadRequest)
+	case errors.Is(err, fs.ErrExist), errors.Is(err, storage.ErrFileChanged):
+		http.Error(w, "The item changed or the storage root already contains that name", http.StatusConflict)
+	default:
+		http.Error(w, "Couldn’t finish restoring the item. Refresh Files and Trash before retrying", http.StatusUnprocessableEntity)
+	}
+}

@@ -420,6 +420,50 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 		}
 	})
 
+	t.Run("Dashboard Trash", func(t *testing.T) {
+		const folder = ".Trashes/501/trashed"
+		const file = folder + "/clip.png"
+		if err := alice.CommitWrite(ctx, file, "", "trash-fixture", false, strings.NewReader("fixture")); err != nil {
+			t.Fatal(err)
+		}
+		preview := request(reader, http.MethodGet, "preview", url.Values{"path": {file}})
+		if data, err := io.ReadAll(preview); err != nil || string(data) != "fixture" {
+			t.Fatalf("Trash preview = %q, %v", data, err)
+		}
+		preview.Close()
+		params := url.Values{"path": {folder}, "directory": {"true"}}
+		if err := alice.MakeDirectory(ctx, "trashed"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := alice.Request(ctx, http.MethodPost, "trash-item", params, nil); !errors.Is(err, fs.ErrExist) && !errors.Is(err, storage.ErrFileChanged) {
+			t.Fatalf("restore over existing folder = %v", err)
+		}
+		if err := alice.RemoveDirectory(ctx, "trashed"); err != nil {
+			t.Fatal(err)
+		}
+		request(alice, http.MethodPost, "trash-item", params).Close()
+		if _, err := alice.Stat(ctx, "trashed/clip.png"); err != nil {
+			t.Fatal(err)
+		}
+		for _, parent := range []string{".Trashes", ".Trashes/501"} {
+			if err := alice.MakeDirectory(ctx, parent); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := alice.RenameDirectory(ctx, "trashed", folder); err != nil {
+			t.Fatal(err)
+		}
+		request(alice, http.MethodDelete, "trash-item", params).Close()
+		for _, parent := range []string{".Trashes/501", ".Trashes"} {
+			if err := alice.RemoveDirectory(ctx, parent); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := alice.Stat(ctx, file); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("permanently deleted file stat = %v", err)
+		}
+	})
+
 	const nested = "résumé/notes.txt"
 	if err := alice.CommitWrite(ctx, nested, "", "nested", false, strings.NewReader("nested")); err != nil {
 		t.Fatal(err)

@@ -5,7 +5,7 @@ import { isAxiosError } from "axios";
 import { Link } from "react-router-dom";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { StatusMessage } from "@/components/ui/status";
 import { api } from "@/lib/axios";
 import { LOCAL_API, ROUTES } from "@/utils/constants";
@@ -22,6 +22,32 @@ const stateLabels = {
   stopped: "Stopped",
   "needs attention": "Needs attention",
 };
+
+const badgeTones = {
+  active: "bg-blue-100 text-blue-900",
+  success: "bg-emerald-100 text-emerald-900",
+  warning: "bg-amber-100 text-amber-950",
+  error: "bg-destructive/10 text-destructive",
+  neutral: "bg-muted text-muted-foreground",
+};
+
+const stateTones = {
+  running: "active",
+  ready: "warning",
+  publishing: "active",
+  completed: "success",
+  failed: "error",
+  stopped: "neutral",
+  "needs attention": "warning",
+} as const satisfies Record<keyof typeof stateLabels, keyof typeof badgeTones>;
+
+function StatusBadge({ tone, children }: { tone: keyof typeof badgeTones; children: ReactNode }) {
+  return (
+    <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${badgeTones[tone]}`}>
+      {children}
+    </span>
+  );
+}
 
 type ActivityItem = {
   id: string;
@@ -78,92 +104,101 @@ export function ActivityPage() {
           {activity.data.items.length === 0 && activity.data.drafts.length === 0 && issues.length === 0 ? (
             <StatusMessage title="No activity yet" />
           ) : (
-            <Table aria-label="Drive activity">
-              <TableHeader>
-                <TableRow>
-                  <TableHead scope="col">Activity</TableHead>
-                  <TableHead scope="col">Status</TableHead>
-                  <TableHead scope="col">Updated</TableHead>
-                  <TableHead scope="col" className="w-px"><span className="sr-only">Actions</span></TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {issues.map((issue) => (
-                  <TableRow key={issue.id}>
-                    <TableCell className="min-w-40 break-all whitespace-normal font-medium">{issue.key}</TableCell>
-                    <TableCell className="min-w-36 whitespace-normal">
-                      {issue.conflict ? "Cloud revision conflict" : "Sync needs attention"}
-                      <p className="text-muted-foreground">The local change is still staged.</p>
-                    </TableCell>
-                    <TableCell />
-                    <TableCell />
+            <div className="min-w-0 rounded-lg border">
+              <Table>
+                <TableCaption className="sr-only">Drive activity</TableCaption>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col" className="px-3 sm:px-4">Activity</TableHead>
+                    <TableHead scope="col" className="px-3 sm:px-4">Status</TableHead>
+                    <TableHead scope="col" className="px-3 sm:px-4">Updated</TableHead>
+                    <TableHead scope="col" className="w-px px-3 sm:px-4">Actions</TableHead>
                   </TableRow>
-                ))}
-                {activity.data.items.map((item) => {
-                  const canStop = item.state === "running" && !item.terminal;
-                  const canRestart = !item.terminal && (item.state === "failed" || item.state === "stopped");
-                  return (
-                    <TableRow key={item.id}>
-                      <TableCell className="min-w-40 whitespace-normal">
-                        <p className="break-all font-medium">{item.program}</p>
-                        <p className="break-all text-muted-foreground">{item.folder === "." ? "Drive root" : item.folder}</p>
+                </TableHeader>
+                <TableBody>
+                  {issues.map((issue) => (
+                    <TableRow key={issue.id}>
+                      <TableHead scope="row" className="min-w-40 whitespace-normal wrap-anywhere px-3 py-2 sm:px-4">{issue.key}</TableHead>
+                      <TableCell className="min-w-36 whitespace-normal px-3 sm:px-4">
+                        <StatusBadge tone={issue.conflict ? "error" : "warning"}>
+                          {issue.conflict ? "Cloud revision conflict" : "Sync needs attention"}
+                        </StatusBadge>
+                        <p className="text-muted-foreground">The local change is still staged.</p>
                       </TableCell>
-                      <TableCell className="min-w-36 whitespace-normal">
-                        {item.terminal && item.state === "running" ? "Running in terminal · Uploads paused" : stateLabels[item.state]}
-                        {item.message && <p className="break-words text-muted-foreground">{item.message}</p>}
-                        {canRestart && !item.canDelete && (
-                          <p className="text-muted-foreground">Wait for queued changes before deleting this record.</p>
-                        )}
-                      </TableCell>
-                      <TableCell><time dateTime={item.updated}>{new Date(item.updated).toLocaleString()}</time></TableCell>
-                      <TableCell className="text-right">
-                        {(canStop || canRestart || item.canDelete) && (
-                          <ActivityActions label={item.program} disabled={change.isPending}>
-                            {(close) => {
-                              function choose(action: Action) {
-                                close();
-                                change.mutate({ id: item.id, action });
-                              }
+                      <TableCell />
+                      <TableCell />
+                    </TableRow>
+                  ))}
+                  {activity.data.items.map((item) => {
+                    const canStop = item.state === "running" && !item.terminal;
+                    const canRestart = !item.terminal && (item.state === "failed" || item.state === "stopped");
+                    return (
+                      <TableRow key={item.id}>
+                        <TableHead scope="row" className="min-w-40 whitespace-normal wrap-anywhere px-3 py-2 sm:px-4">
+                          <p className="font-medium">{item.program}</p>
+                          <p className="font-normal text-muted-foreground">{item.folder === "." ? "Drive root" : item.folder}</p>
+                        </TableHead>
+                        <TableCell className="min-w-36 whitespace-normal px-3 sm:px-4">
+                          <StatusBadge tone={stateTones[item.state]}>
+                            {item.terminal && item.state === "running" ? "Running in terminal · Uploads paused" : stateLabels[item.state]}
+                          </StatusBadge>
+                          {item.message && <p className="break-words text-muted-foreground">{item.message}</p>}
+                          {canRestart && !item.canDelete && (
+                            <p className="text-muted-foreground">Wait for queued changes before deleting this record.</p>
+                          )}
+                        </TableCell>
+                        <TableCell className="px-3 text-muted-foreground sm:px-4"><time dateTime={item.updated}>{new Date(item.updated).toLocaleString()}</time></TableCell>
+                        <TableCell className="px-3 sm:px-4">
+                          {(canStop || canRestart || item.canDelete) && (
+                            <ActivityActions label={item.program} disabled={change.isPending}>
+                              {(close) => {
+                                function choose(action: Action) {
+                                  close();
+                                  change.mutate({ id: item.id, action });
+                                }
 
-                              return (
-                                <>
-                                  {canStop && <Button variant="ghost" className="justify-start" onClick={() => choose("stop")}>Stop</Button>}
-                                  {canRestart && <Button variant="ghost" className="justify-start" onClick={() => choose("restart")}>Restart</Button>}
-                                  {item.canDelete && <Button variant="ghost" className="justify-start text-destructive" onClick={() => choose("delete")}>Delete record</Button>}
-                                </>
-                              );
-                            }}
-                          </ActivityActions>
-                        )}
+                                return (
+                                  <>
+                                    {canStop && <Button variant="ghost" className="justify-start" onClick={() => choose("stop")}>Stop</Button>}
+                                    {canRestart && <Button variant="ghost" className="justify-start" onClick={() => choose("restart")}>Restart</Button>}
+                                    {item.canDelete && <Button variant="ghost" className="justify-start text-destructive" onClick={() => choose("delete")}>Delete record</Button>}
+                                  </>
+                                );
+                              }}
+                            </ActivityActions>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                  {activity.data.drafts.map((draft) => (
+                    <TableRow key={draft.id}>
+                      <TableHead scope="row" className="min-w-40 whitespace-normal wrap-anywhere px-3 py-2 sm:px-4">
+                        <p className="font-medium">{draft.key}</p>
+                        <p className="font-normal text-muted-foreground">{new Intl.NumberFormat().format(draft.size)} bytes</p>
+                      </TableHead>
+                      <TableCell className="px-3 sm:px-4">
+                        <StatusBadge tone="warning">Recovered draft · Local only</StatusBadge>
+                      </TableCell>
+                      <TableCell className="px-3 text-muted-foreground sm:px-4"><time dateTime={draft.saved}>{new Date(draft.saved).toLocaleString()}</time></TableCell>
+                      <TableCell className="px-3 sm:px-4">
+                        <ActivityActions label={draft.key}>
+                          {(close) => (
+                            <a
+                              className={buttonVariants({ variant: "ghost", className: "justify-start" })}
+                              href={`${activityURL}/drafts/${encodeURIComponent(draft.id)}`}
+                              onClick={close}
+                            >
+                              Download
+                            </a>
+                          )}
+                        </ActivityActions>
                       </TableCell>
                     </TableRow>
-                  );
-                })}
-                {activity.data.drafts.map((draft) => (
-                  <TableRow key={draft.id}>
-                    <TableCell className="min-w-40 whitespace-normal">
-                      <p className="break-all font-medium">{draft.key}</p>
-                      <p className="text-muted-foreground">{new Intl.NumberFormat().format(draft.size)} bytes</p>
-                    </TableCell>
-                    <TableCell>Recovered draft · Local only</TableCell>
-                    <TableCell><time dateTime={draft.saved}>{new Date(draft.saved).toLocaleString()}</time></TableCell>
-                    <TableCell className="text-right">
-                      <ActivityActions label={draft.key}>
-                        {(close) => (
-                          <a
-                            className={buttonVariants({ variant: "ghost", className: "justify-start" })}
-                            href={`${activityURL}/drafts/${encodeURIComponent(draft.id)}`}
-                            onClick={close}
-                          >
-                            Download
-                          </a>
-                        )}
-                      </ActivityActions>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           )}
         </>
       )}

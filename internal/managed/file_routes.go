@@ -86,6 +86,8 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 			return fs.ErrPermission
 		}
 		return s.writeSession(w, r, drive, member, key)
+	case action == "trash-item" && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
+		return s.mutateTrash(r, drive, key)
 	case r.Method == http.MethodPost && action == "move-file":
 		return s.moveFile(r, drive, key)
 	case r.Method == http.MethodGet && action == "directory":
@@ -114,6 +116,8 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 			}
 		}
 		return json.NewEncoder(w).Encode(file)
+	case r.Method == http.MethodGet && action == "preview":
+		return s.previewFile(w, r, drive, key)
 	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && action == "download":
 		return s.downloadFile(w, r, drive, key)
 	case r.Method == http.MethodGet && action == "read":
@@ -212,4 +216,37 @@ func (s *Server) readFileRange(w http.ResponseWriter, r *http.Request, drive, ke
 	}
 	_, err = w.Write(buffer)
 	return err
+}
+
+func (s *Server) previewFile(w http.ResponseWriter, r *http.Request, drive, key string) error {
+	contentType := storage.PreviewContentType(key)
+	if contentType == "" {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return nil
+	}
+	file, err := s.stat(r.Context(), drive, key)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	source := previewReaderAt{ctx: r.Context(), server: s, file: file}
+	http.ServeContent(w, r, path.Base(key), file.LastModified, io.NewSectionReader(source, 0, file.Size))
+	return nil
+}
+
+type previewReaderAt struct {
+	ctx    context.Context
+	server *Server
+	file   storage.FileInfo
+}
+
+func (p previewReaderAt) ReadAt(buffer []byte, offset int64) (int, error) {
+	if err := p.server.read(p.ctx, p.file, offset, buffer); err != nil {
+		return 0, err
+	}
+	return len(buffer), nil
 }

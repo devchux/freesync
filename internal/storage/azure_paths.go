@@ -57,6 +57,14 @@ func (a *AzureBlob) MoveFile(ctx context.Context, source FileInfo, destination, 
 }
 
 func (a *AzureBlob) RenameDirectory(ctx context.Context, source, destination string) error {
+	return a.renameDirectory(ctx, source, destination, true)
+}
+
+func (a *AzureBlob) RenameDirectoryNoReplace(ctx context.Context, source, destination string) error {
+	return a.renameDirectory(ctx, source, destination, false)
+}
+
+func (a *AzureBlob) renameDirectory(ctx context.Context, source, destination string, replaceEmpty bool) error {
 	endpoint, err := a.dataLakeEndpoint(ctx)
 	if err != nil {
 		return err
@@ -70,6 +78,9 @@ func (a *AzureBlob) RenameDirectory(ctx context.Context, source, destination str
 		return err
 	}
 	if revision != "" {
+		if !replaceEmpty {
+			return fs.ErrExist
+		}
 		children, err := a.ListDirectory(ctx, destination+"/")
 		if err != nil {
 			return err

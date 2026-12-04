@@ -239,9 +239,10 @@ func (s *S3) list(ctx context.Context, prefix string, delimiter *string) ([]Obje
 		}
 		for _, object := range page.Contents {
 			objects = append(objects, Object{
-				Key:          aws.ToString(object.Key),
-				Size:         aws.ToInt64(object.Size),
-				LastModified: aws.ToTime(object.LastModified),
+				Key:            aws.ToString(object.Key),
+				ListedRevision: aws.ToString(object.ETag),
+				Size:           aws.ToInt64(object.Size),
+				LastModified:   aws.ToTime(object.LastModified),
 			})
 		}
 	}
@@ -251,6 +252,26 @@ func (s *S3) list(ctx context.Context, prefix string, delimiter *string) ([]Obje
 // Delete removes the object at key.
 func (s *S3) Delete(ctx context.Context, key string) error {
 	return s.delete(ctx, key, nil)
+}
+
+// DeleteObjects deletes a batch of up to 1,000 objects.
+func (s *S3) DeleteObjects(ctx context.Context, objects []Object) error {
+	keys := make([]types.ObjectIdentifier, 0, len(objects))
+	for _, object := range objects {
+		keys = append(keys, types.ObjectIdentifier{Key: aws.String(object.Key)})
+	}
+	result, err := s.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+		Bucket: &s.bucket,
+		Delete: &types.Delete{Objects: keys, Quiet: aws.Bool(true)},
+	})
+	if err != nil {
+		return err
+	}
+	if len(result.Errors) != 0 {
+		first := result.Errors[0]
+		return fmt.Errorf("delete %q: %s: %s", aws.ToString(first.Key), aws.ToString(first.Code), aws.ToString(first.Message))
+	}
+	return nil
 }
 
 func (s *S3) DeleteIfUnchanged(ctx context.Context, key, revision string) error {

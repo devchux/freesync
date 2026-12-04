@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,6 +23,9 @@ func (f *filesystem) Unlink(name string) (status int) {
 		return -fuse.EROFS
 	}
 	defer f.reservePaths(name)()
+	if f.deferProject != "" {
+		defer f.queue.pinPaths(strings.TrimPrefix(name, "/"))()
+	}
 	if err := f.deferredMutation(name); err != nil {
 		return fileStatus(err)
 	}
@@ -42,6 +46,9 @@ func (f *filesystem) Unlink(name string) (status int) {
 			if f.deferProject != "" {
 				return fileStatus(f.queue.discardDeferredFile(key))
 			}
+			if f.directDeletes {
+				return -fuse.EBUSY
+			}
 			return fileStatus(f.queue.discardPending(key))
 		}
 	}
@@ -58,17 +65,38 @@ func (f *filesystem) Unlink(name string) (status int) {
 	if entry.Directory {
 		return -fuse.EISDIR
 	}
-	info, err := f.editableFile(ctx, key)
-	if err != nil {
+	revision := entry.File.ListedRevision
+	if revision == "" || revision == "*" {
+		info, err := f.editableFile(ctx, key)
+		if err != nil {
+			return fileStatus(err)
+		}
+		revision = info.Revision
+	}
+	if f.directDeletes {
+		err := f.store.(writeRemote).CommitDelete(ctx, key, revision)
+		job := writeJob{Key: key}
+		if err == nil {
+			f.commitDirectDelete(job)
+		} else {
+			f.invalidateWrite(job)
+		}
 		return fileStatus(err)
 	}
 	if f.cloud != nil {
-		return f.directoryResult(f.store.(writeRemote).CommitDelete(ctx, key, info.Revision))
+		return f.directoryResult(f.store.(writeRemote).CommitDelete(ctx, key, revision))
 	}
-	return fileStatus(f.queue.enqueue(writeJob{Key: key, Revision: info.Revision}))
+	return fileStatus(f.queue.enqueue(writeJob{Key: key, Revision: revision}))
 }
 
 func (f *filesystem) Rename(from, to string) (status int) {
+	if f.finderTrash && strings.HasPrefix(to, "/.Trashes/") {
+		defer func() {
+			if status != 0 {
+				log.Printf("FreeSync: move %q to Trash: %v", from, fuse.Error(status))
+			}
+		}()
+	}
 	if !f.writable() {
 		return -fuse.EROFS
 	}
@@ -84,6 +112,9 @@ func (f *filesystem) Rename(from, to string) (status int) {
 			f.moveMountAttributes(from, to)
 		}
 	}()
+	if f.deferProject != "" {
+		defer f.queue.pinPaths(strings.TrimPrefix(from, "/"), strings.TrimPrefix(to, "/"))()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	entry, err := f.lookupRecent(ctx, from)
@@ -100,11 +131,14 @@ func (f *filesystem) Rename(from, to string) (status int) {
 	if f.activeEdit(source) != nil || f.activeEdit(destination) != nil {
 		return -fuse.EBUSY
 	}
+	if f.deferProject != "" {
+		return fileStatus(f.renameDeferredFile(ctx, source, destination))
+	}
 	var sourcePending, destinationPending bool
 	if f.queue != nil {
 		_, sourcePending = f.queue.pending(source)
 		_, destinationPending = f.queue.pending(destination)
-		if destinationPending && (f.deferProject == "" || !sourcePending) {
+		if destinationPending {
 			return -fuse.EBUSY
 		}
 	}
@@ -115,9 +149,7 @@ func (f *filesystem) Rename(from, to string) (status int) {
 	if !parent.Directory {
 		return -fuse.ENOTDIR
 	}
-	if destinationPending {
-		return fileStatus(f.queue.moveDeferredFile(source, destination, ""))
-	}
+
 	var revision string
 	target, err := f.lookupRecent(ctx, to)
 	switch {
@@ -134,9 +166,6 @@ func (f *filesystem) Rename(from, to string) (status int) {
 		return fileStatus(err)
 	}
 	if sourcePending {
-		if f.deferProject != "" {
-			return fileStatus(f.queue.moveDeferredFile(source, destination, revision))
-		}
 		// The worker may have started publishing while we checked the target.
 		// movePending revalidates that the source is still an unsent create.
 		return fileStatus(f.queue.movePending(source, destination, revision))

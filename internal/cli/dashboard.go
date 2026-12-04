@@ -3,12 +3,15 @@ package cli
 import (
 	"errors"
 	"flag"
+
 	"github.com/devchux/freesync/internal/dashboard"
 )
 
+const defaultDashboardPort = 8385
+
 func runDashboard(args []string) error {
 	flags := flag.NewFlagSet("ui", flag.ContinueOnError)
-	port := flags.Int("port", 8385, "local dashboard port")
+	port := flags.Int("port", defaultDashboardPort, "local dashboard port")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil

@@ -36,6 +36,8 @@ export const ROUTES = {
   storageFiles: `${STORAGE_PATH}/:connection/files`,
   settings: "/settings",
   files: "/files",
+  trash: "/trash",
+  activity: "/activity",
   sharing: "/settings/sharing",
   restoreBackup: "/settings/restore-backup",
   openServer: "/settings/open-server",

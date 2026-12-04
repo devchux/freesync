@@ -291,6 +291,135 @@ func TestManagedDriveConflictAndRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("DeferredQueuePreservesManagedRevision", func(t *testing.T) {
+		const key = "deferred-revision"
+		if err := alice.CommitWrite(ctx, key, "", "deferred-revision-original", false, strings.NewReader("original")); err != nil {
+			t.Fatal(err)
+		}
+		original, err := alice.Stat(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, err := openTestQueue(t.TempDir(), alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer q.close()
+		if err := q.configureDeferred(&DeferredRun{Automatic: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := q.beginEdit(key); err != nil {
+			t.Fatal(err)
+		}
+		draft, err := os.CreateTemp(t.TempDir(), "draft-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer draft.Close()
+		if _, err := draft.WriteString("local edit"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.save(key, original.Revision, "", draft); err != nil {
+			t.Fatal(err)
+		}
+		q.endEdit(key)
+		q.drain(ctx)
+		if current, err := alice.Stat(ctx, key); err != nil || current.Revision != original.Revision {
+			t.Fatalf("held write changed the managed file: %+v, %v", current, err)
+		}
+		if err := alice.CommitWrite(ctx, key, original.Revision, "deferred-revision-external", false, strings.NewReader("external")); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.authorizeSettled(time.Now().Add(uploadSettleDelay), nil); err != nil {
+			t.Fatal(err)
+		}
+		q.drain(ctx)
+		local, job, err := q.localFile(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer local.Close()
+		data, err := io.ReadAll(local)
+		if err != nil || !job.Blocked || string(data) != "local edit" {
+			t.Fatalf("conflict did not retain the staged write: %+v, %q, %v", job, data, err)
+		}
+		current, err := alice.Stat(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		remoteData := make([]byte, len("external"))
+		if n, err := alice.ReadRange(ctx, current, 0, remoteData); err != nil || n != len(remoteData) || string(remoteData) != "external" {
+			t.Fatalf("managed file overwritten after conflict: %q, %d, %v", remoteData, n, err)
+		}
+		if err := alice.CommitDelete(ctx, key, current.Revision); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("DeferredSuccessorUsesManagedCommitReceipt", func(t *testing.T) {
+		const key = "deferred-managed-successor"
+		q, err := openTestQueue(t.TempDir(), alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer q.close()
+		if err := q.configureDeferred(&DeferredRun{Automatic: true}); err != nil {
+			t.Fatal(err)
+		}
+		first := stageTestWrite(t, q, key, "", "first")
+		if err := q.record(first); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.authorizeSettled(time.Now().Add(uploadSettleDelay), nil); err != nil {
+			t.Fatal(err)
+		}
+		previous, observed, err := q.beginEdit(key)
+		if err != nil || observed.ID != first.ID {
+			t.Fatalf("reopen authorized snapshot: %+v, %v", observed, err)
+		}
+		previous.Close()
+		draft, err := os.CreateTemp(t.TempDir(), "draft-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer draft.Close()
+		if _, err := draft.WriteString("second"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.save(key, observed.Revision, observed.ID, draft); err != nil {
+			t.Fatal(err)
+		}
+		q.endEdit(key)
+		if err := q.process(ctx, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		confirmed, err := alice.CommitRevision(ctx, key, first.ID, false)
+		if err != nil || confirmed == "" {
+			t.Fatalf("managed commit receipt = %q, %v", confirmed, err)
+		}
+		if successor, exists := q.pending(key); !exists || successor.After != "" || successor.Revision != confirmed {
+			t.Fatalf("successor did not receive the managed revision: %+v", successor)
+		}
+		if err := q.authorizeSettled(time.Now().Add(uploadSettleDelay), nil); err != nil {
+			t.Fatal(err)
+		}
+		q.drain(ctx)
+		current, err := alice.Stat(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := alice.CommitRevision(ctx, key, first.ID, false); !errors.Is(err, storage.ErrFileChanged) {
+			t.Fatalf("superseded commit was incorrectly accepted: %v", err)
+		}
+		data := make([]byte, len("second"))
+		if n, err := alice.ReadRange(ctx, current, 0, data); err != nil || n != len(data) || string(data) != "second" {
+			t.Fatalf("managed successor = %q, %d, %v", data, n, err)
+		}
+		if err := alice.CommitDelete(ctx, key, current.Revision); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	const nested = "résumé/notes.txt"
 	if err := alice.CommitWrite(ctx, nested, "", "nested", false, strings.NewReader("nested")); err != nil {
 		t.Fatal(err)

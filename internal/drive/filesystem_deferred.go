@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/devchux/freesync/internal/storage"
 	"github.com/winfsp/cgofuse/fuse"
+	"golang.org/x/sync/errgroup"
 )
 
 // Check scope with the path reservation held, so publishing can freeze the
@@ -31,6 +33,12 @@ func (f *filesystem) deferredMutation(names ...string) error {
 	}
 	for _, name := range names {
 		key := strings.TrimPrefix(name, "/")
+		if f.deferProject == "." {
+			if key == "" {
+				return fs.ErrPermission
+			}
+			continue
+		}
 		if key == "" || key == f.deferProject || !pathWithin(key, f.deferProject) {
 			return fs.ErrPermission
 		}
@@ -106,11 +114,16 @@ func waitForProject(ctx context.Context, mountRoot, dir string) error {
 	for {
 		info, err := os.Lstat(dir)
 		if err == nil && info.IsDir() {
-			for ancestor := filepath.Dir(dir); ancestor != filepath.Clean(mountRoot); ancestor = filepath.Dir(ancestor) {
-				info, err := os.Lstat(ancestor)
-				if err != nil || !info.IsDir() {
-					return fmt.Errorf("deferred project ancestor %q must be a directory", ancestor)
+			for current := filepath.Clean(dir); current != filepath.Clean(mountRoot); {
+				parent := filepath.Dir(current)
+				if parent == current {
+					return fmt.Errorf("working folder %q is outside the mount", dir)
 				}
+				info, err := os.Lstat(parent)
+				if err != nil || !info.IsDir() {
+					return fmt.Errorf("working folder ancestor %q must be a directory", parent)
+				}
+				current = parent
 			}
 			return nil
 		}
@@ -126,8 +139,27 @@ func waitForProject(ctx context.Context, mountRoot, dir string) error {
 }
 
 func (f *filesystem) renameDeferredDirectory(ctx context.Context, to, source, dest string) int {
-	if _, err := f.lookup(ctx, to); err == nil {
-		return -fuse.EEXIST
+	var removeTarget writeJob
+	target, err := f.lookup(ctx, to)
+	if err == nil {
+		if !target.Directory {
+			return -fuse.ENOTDIR
+		}
+		children, err := f.entries(ctx, dest)
+		if err != nil {
+			return fileStatus(err)
+		}
+		if len(children) != 0 {
+			return -fuse.ENOTEMPTY
+		}
+		if staged, pending := f.queue.pending(dest); pending && staged.Directory {
+			removeTarget = writeJob{ID: rand.Text(), Key: dest, RemoveDirectory: true, After: staged.ID}
+		} else {
+			removeTarget, err = f.observeDirectoryRemoval(ctx, dest)
+			if err != nil {
+				return deferredDirectoryStatus(err)
+			}
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fileStatus(err)
 	}
@@ -138,11 +170,15 @@ func (f *filesystem) renameDeferredDirectory(ctx context.Context, to, source, de
 	if !parent.Directory {
 		return -fuse.ENOTDIR
 	}
-	err = f.queue.renameStagedDirectory(source, dest)
-	if errors.Is(err, errors.ErrUnsupported) {
-		err = f.stageDeferredTree(ctx, source, dest)
+	if removeTarget.ID == "" {
+		if _, pending := f.queue.pending(dest); !pending {
+			err = f.queue.renameStagedDirectory(source, dest)
+			if !errors.Is(err, errors.ErrUnsupported) {
+				return deferredDirectoryStatus(err)
+			}
+		}
 	}
-	return deferredDirectoryStatus(err)
+	return deferredDirectoryStatus(f.stageDeferredTree(ctx, source, dest, removeTarget))
 }
 
 func (f *filesystem) removeDeferredDirectory(ctx context.Context, name, key string) int {
@@ -191,7 +227,7 @@ func (f *filesystem) observeDirectoryRemoval(ctx context.Context, key string) (w
 
 // Stage the original tree as revision-checked file moves and directory jobs.
 // Publish the journal changes atomically so lookups never see half a rename.
-func (f *filesystem) stageDeferredTree(ctx context.Context, source, dest string) (err error) {
+func (f *filesystem) stageDeferredTree(ctx context.Context, source, dest string, removeTarget writeJob) (err error) {
 	if f.queue.deferredSubtreeBusy(source, dest) {
 		return errWritePending
 	}
@@ -203,72 +239,183 @@ func (f *filesystem) stageDeferredTree(ctx context.Context, source, dest string)
 			}
 		}
 	}()
-	if err := f.collectDeferredTree(ctx, source, dest, &jobs, &newBodies); err != nil {
+	stageCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	group, stageCtx := errgroup.WithContext(stageCtx)
+	group.SetLimit(12)
+	type stagedMove struct {
+		index int
+		job   writeJob
+	}
+	var moves []*stagedMove
+	stageFile := func(from, to string, index int) {
+		move := &stagedMove{index: index}
+		moves = append(moves, move)
+		group.Go(func() error {
+			job, err := f.prepareDeferredFileMove(stageCtx, from, to, "")
+			move.job = job
+			return err
+		})
+	}
+	collectErr := f.collectDeferredTree(stageCtx, source, dest, removeTarget.ID, &jobs, stageFile)
+	if collectErr != nil {
+		cancel()
+	}
+	stageErr := group.Wait()
+	for _, move := range moves {
+		if move.job.Body != "" {
+			jobs[move.index] = move.job
+			newBodies = append(newBodies, move.job)
+		}
+	}
+	if err := errors.Join(stageErr, collectErr); err != nil {
 		return err
+	}
+	if removeTarget.ID != "" {
+		jobs = append([]writeJob{removeTarget}, jobs...)
 	}
 	return f.queue.moveDeferredTree(source, dest, jobs)
 }
 
-func (f *filesystem) collectDeferredTree(ctx context.Context, source, dest string, jobs, newBodies *[]writeJob) error {
+func (f *filesystem) collectDeferredTree(ctx context.Context, source, dest, replaceAfter string, jobs *[]writeJob, stageFile func(string, string, int)) error {
+	directory := writeJob{ID: rand.Text(), Key: dest, Directory: true, Modified: time.Now()}
+	if prior, ok := f.queue.pending(dest); ok {
+		directory.After = prior.ID
+	}
+	if replaceAfter != "" {
+		directory.After = replaceAfter
+	}
+	var remove writeJob
 	if staged, ok := f.queue.pending(source); ok && staged.Directory && staged.Key == source {
-		staged.Key = dest
-		*jobs = append(*jobs, staged)
+		f.queue.mu.Lock()
+		sealed := f.queue.sealedJob(staged) || len(f.queue.deferredJobs.dependents[staged.ID]) != 0
+		f.queue.mu.Unlock()
+		if !sealed && staged.After == "" && directory.After == "" {
+			staged.Key = dest
+			directory = staged
+		} else {
+			remove = writeJob{ID: rand.Text(), Key: source, After: staged.ID, RemoveDirectory: true}
+		}
 	} else {
-		remove, err := f.observeDirectoryRemoval(ctx, source)
+		var err error
+		remove, err = f.observeDirectoryRemoval(ctx, source)
 		if err != nil {
 			return err
 		}
-		*jobs = append(*jobs, writeJob{ID: rand.Text(), Key: dest, Directory: true, Modified: time.Now()}, remove)
 	}
+	*jobs = append(*jobs, directory)
 	entries, err := f.entries(ctx, source)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		from, to := path.Join(source, entry.Name), path.Join(dest, entry.Name)
 		if entry.Directory {
-			if err := f.collectDeferredTree(ctx, from, to, jobs, newBodies); err != nil {
+			if err := f.collectDeferredTree(ctx, from, to, "", jobs, stageFile); err != nil {
 				return err
 			}
 			continue
 		}
-		if staged, ok := f.queue.pending(from); ok && staged.Key == from && staged.Body != "" {
-			if staged.Revision != "" {
-				if staged.Source == "" {
-					staged.Source, staged.SourceRevision = from, staged.Revision
-				} else {
-					*jobs = append(*jobs, writeJob{ID: rand.Text(), Key: from, Revision: staged.Revision})
-				}
-			}
-			staged.Key, staged.Revision = to, ""
-			*jobs = append(*jobs, staged)
+		if move, ok := f.queue.rewriteUnsentMove(from, to, ""); ok {
+			*jobs = append(*jobs, move)
 			continue
 		}
-		info, err := f.editableFile(ctx, from)
-		if err != nil {
-			return err
-		}
-		body, err := os.CreateTemp(f.queue.dir, "upload-*")
-		if err != nil {
-			return err
-		}
-		err = f.queue.withSpoolSize(body, info.Size, func() error { return f.download(ctx, info, body) })
-		var checksum string
-		if err == nil {
-			checksum, err = stagedChecksum(body, info.Size)
-		}
-		if err := f.queue.seal(body, err); err != nil {
-			return err
-		}
-		id := rand.Text()
-		if info.Symlink {
-			id = storage.SymlinkPrefix + id
-		}
-		staged := writeJob{ID: id, Key: to, Source: from, SourceRevision: info.Revision,
-			Body: filepath.Base(body.Name()), Size: info.Size, Modified: info.LastModified,
-			Checksum: checksum, Symlink: info.Symlink}
-		*jobs = append(*jobs, staged)
-		*newBodies = append(*newBodies, staged)
+		stageFile(from, to, len(*jobs))
+		*jobs = append(*jobs, writeJob{})
+	}
+	if remove.ID != "" {
+		*jobs = append(*jobs, remove)
 	}
 	return nil
+}
+
+func (f *filesystem) renameDeferredFile(ctx context.Context, from, to string) error {
+	parent, err := f.lookupRecent(ctx, path.Dir("/"+to))
+	if err != nil {
+		return err
+	}
+	if !parent.Directory {
+		return fuse.Error(-fuse.ENOTDIR)
+	}
+	var revision string
+	target, err := f.lookupRecent(ctx, "/"+to)
+	switch {
+	case err == nil:
+		if target.Directory {
+			return fuse.Error(-fuse.EISDIR)
+		}
+		if _, pending := f.queue.pending(to); !pending {
+			info, err := f.editableFile(ctx, to)
+			if err != nil {
+				return err
+			}
+			revision = info.Revision
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	if move, ok := f.queue.rewriteUnsentMove(from, to, revision); ok {
+		return f.queue.recordDeferredMoves([]writeJob{move})
+	}
+	job, err := f.prepareDeferredFileMove(ctx, from, to, revision)
+	if err != nil {
+		return err
+	}
+	if err := f.queue.recordDeferredMoves([]writeJob{job}); err != nil {
+		if !errors.Is(err, errJournalUnavailable) {
+			f.queue.removeBody(job)
+		}
+		return err
+	}
+	return nil
+}
+
+// The caller pins the source and destination snapshots during staging.
+func (f *filesystem) prepareDeferredFileMove(ctx context.Context, from, to, revision string) (writeJob, error) {
+	var sourceAfter string
+	var info storage.FileInfo
+	var copyBody func(*os.File) error
+	if previous, staged, err := f.queue.localFile(from); err == nil {
+		defer previous.Close()
+		info, sourceAfter = staged.fileInfo(), staged.ID
+		copyBody = func(body *os.File) error {
+			_, err := io.Copy(body, previous)
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return writeJob{}, err
+	} else {
+		var err error
+		info, err = f.editableFile(ctx, from)
+		if err != nil {
+			return writeJob{}, err
+		}
+		copyBody = func(body *os.File) error { return f.download(ctx, info, body) }
+	}
+	body, err := os.CreateTemp(f.queue.dir, "upload-*")
+	if err != nil {
+		return writeJob{}, err
+	}
+	err = f.queue.withSpoolSize(body, info.Size, func() error { return copyBody(body) })
+	var checksum string
+	if err == nil {
+		checksum, err = stagedChecksum(body, info.Size)
+	}
+	if err := f.queue.seal(body, err); err != nil {
+		return writeJob{}, err
+	}
+	id := rand.Text()
+	if info.Symlink {
+		id = storage.SymlinkPrefix + id
+	}
+	job := writeJob{ID: id, Key: to, Source: from, SourceRevision: info.Revision,
+		SourceAfter: sourceAfter, Revision: revision, Body: filepath.Base(body.Name()),
+		Size: info.Size, Modified: info.LastModified, Checksum: checksum, Symlink: info.Symlink}
+	if prior, ok := f.queue.pending(to); ok {
+		job.After = prior.ID
+	}
+	return job, nil
 }

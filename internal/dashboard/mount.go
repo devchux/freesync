@@ -24,6 +24,7 @@ type mountState struct {
 	done        chan struct{}
 	cancelMount context.CancelFunc
 	pending     pendingMount
+	operations  *drive.Operations
 }
 
 type dashboardMountStatus struct {
@@ -32,6 +33,7 @@ type dashboardMountStatus struct {
 	Location     string `json:"location,omitempty"`
 	Writable     bool   `json:"writable"`
 	Supported    bool   `json:"supported"`
+	Sync         string `json:"sync,omitempty"`
 	Platform     string `json:"platform"`
 }
 
@@ -85,11 +87,27 @@ func (d *dashboardStorage) launchMount(ctx context.Context, store drive.MountSto
 			d.finishMount("idle")
 			return
 		}
+		if writes != nil {
+			writes.OperationsReady = func(manager *drive.Operations) {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				if ctx.Err() == nil && d.status.State == "starting" {
+					d.operations = manager
+				}
+			}
+			writes.SyncStatus = func(state string) {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				if ctx.Err() == nil && (d.status.State == "starting" || d.status.State == "mounted") {
+					d.status.Sync = state
+				}
+			}
+		}
 		err := d.mountDrive(ctx, store, writes, cache.Config{DiskPath: cachePath, DataTTL: 30 * time.Second, MetadataTTL: 5 * time.Second}, func(location string) {
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			if d.status.State == "starting" {
-				d.status = dashboardMountStatus{State: "mounted", ConnectionID: id, Location: location, Writable: writes != nil, Supported: true}
+				d.status = dashboardMountStatus{State: "mounted", ConnectionID: id, Location: location, Writable: writes != nil, Supported: true, Sync: d.status.Sync}
 			}
 		})
 		if err != nil && !errors.Is(err, context.Canceled) {
@@ -106,12 +124,17 @@ func (d *dashboardStorage) finishMount(state string) {
 	defer d.mu.Unlock()
 	d.cancelMount()
 	d.cancelMount = nil
+	d.operations = nil
 	d.status = dashboardMountStatus{State: state, Supported: d.mountDrive != nil}
 	close(d.done)
 	d.done = nil
 }
 
 func (d *dashboardStorage) directMountWrites(cfg service.StorageConfig, writable bool) (*drive.WriteConfig, error) {
+	return d.writableMountConfig(config.StorageQueuePath(d.dir, cfg), writable)
+}
+
+func (d *dashboardStorage) writableMountConfig(spool string, writable bool) (*drive.WriteConfig, error) {
 	if !writable {
 		return nil, nil
 	}
@@ -119,5 +142,5 @@ func (d *dashboardStorage) directMountWrites(cfg service.StorageConfig, writable
 	if err != nil {
 		return nil, err
 	}
-	return &drive.WriteConfig{SpoolDir: config.StorageQueuePath(d.dir, cfg), Database: db}, nil
+	return &drive.WriteConfig{SpoolDir: spool, Database: db, Deferred: &drive.DeferredRun{Automatic: true}}, nil
 }

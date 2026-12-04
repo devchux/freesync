@@ -2,9 +2,12 @@ package dashboard
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"net/http"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/devchux/freesync/internal/config"
@@ -65,6 +68,7 @@ func (d *dashboardStorage) catalog(w http.ResponseWriter, r *http.Request) {
 func (d *dashboardStorage) connectionInventory(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Passphrase string `json:"passphrase"`
+		Trash      bool   `json:"trash"`
 	}
 	if !localJSON(w, r, &input) {
 		return
@@ -83,15 +87,27 @@ func (d *dashboardStorage) connectionInventory(w http.ResponseWriter, r *http.Re
 	}
 	result := make([]service.CatalogEntry, 0)
 	pending := []string{""}
+	if input.Trash {
+		pending[0] = ".Trashes"
+	}
 	for len(pending) > 0 {
 		folder := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		entries, err := store.ReadDir(ctx, folder)
+		if input.Trash && folder == ".Trashes" && errors.Is(err, fs.ErrNotExist) {
+			break
+		}
 		if err != nil {
 			http.Error(w, "Couldn’t list this connection", http.StatusUnprocessableEntity)
 			return
 		}
 		for _, entry := range entries {
+			if input.Trash && folder == ".Trashes" {
+				if entry.Directory && entry.Name != "" && strings.Trim(entry.Name, "0123456789") == "" {
+					pending = append(pending, path.Join(folder, entry.Name))
+				}
+				continue
+			}
 			key := path.Join(folder, entry.Name)
 			row := service.CatalogEntry{Path: key, Directory: entry.Directory}
 			if entry.Directory {

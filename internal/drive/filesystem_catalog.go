@@ -40,6 +40,10 @@ func (f *filesystem) invalidateWrite(job writeJob) {
 	f.changeWriteCatalog(job, nil, false)
 }
 
+func (f *filesystem) commitDirectDelete(job writeJob) {
+	f.updateWriteCatalog(job, nil, false, true)
+}
+
 func (f *filesystem) commitQueuedWrite(job writeJob, replay bool) {
 	if job.Body == "" && !job.Directory || job.CopyMove {
 		f.invalidateWrite(job)
@@ -50,6 +54,10 @@ func (f *filesystem) commitQueuedWrite(job writeJob, replay bool) {
 }
 
 func (f *filesystem) changeWriteCatalog(job writeJob, committed *service.DriveEntry, newDirectory bool) {
+	f.updateWriteCatalog(job, committed, newDirectory, false)
+}
+
+func (f *filesystem) updateWriteCatalog(job writeJob, committed *service.DriveEntry, newDirectory, deleted bool) {
 	if len(job.Tree) > 0 {
 		f.refresh()
 		return
@@ -62,13 +70,13 @@ func (f *filesystem) changeWriteCatalog(job writeJob, committed *service.DriveEn
 			continue
 		}
 		dir := parentKey(key)
-		if committed == nil {
+		if committed == nil && !deleted {
 			f.directories.Delete(dir)
 		} else {
 			f.directories.Update(dir, func(index *directoryIndex) {
 				index.mu.Lock()
 				defer index.mu.Unlock()
-				if key == job.Key {
+				if committed != nil && key == job.Key {
 					index.byName[committed.Name] = *committed
 				} else {
 					delete(index.byName, path.Base(key))
@@ -165,6 +173,12 @@ func (f *filesystem) lookupRecent(ctx context.Context, name string) (service.Dri
 	return f.lookup(ctx, name)
 }
 
+func (f *filesystem) visibleStoredName(name string) bool {
+	// Finder must be able to enumerate every stored child before it can
+	// permanently remove a directory, including existing macOS sidecars.
+	return visibleName(name) || f.directDeletes && runtime.GOOS == "darwin"
+}
+
 func visibleName(name string) bool {
 	if runtime.GOOS == "darwin" && (strings.HasPrefix(name, "._") || name == ".DS_Store") {
 		return false
@@ -214,17 +228,17 @@ func (f *filesystem) lookupEntry(ctx context.Context, name string, list func(con
 		return service.DriveEntry{Directory: true}, nil
 	}
 	key := strings.TrimPrefix(name, "/")
-	if visibleName(path.Base(name)) && f.writable() {
+	dir := strings.TrimPrefix(path.Dir(name), "/")
+	if f.deferProject != "" && f.queue.hidesDeferredDirectory(dir) {
+		return service.DriveEntry{}, fs.ErrNotExist
+	}
+	if f.visibleStoredName(path.Base(name)) && f.writable() {
 		if entry, handled := f.localEntry(key); handled {
 			if entry.Name == "" {
 				return service.DriveEntry{}, fs.ErrNotExist
 			}
 			return entry, nil
 		}
-	}
-	dir := strings.TrimPrefix(path.Dir(name), "/")
-	if f.deferProject != "" && f.queue.hidesDeferredDirectory(dir) {
-		return service.DriveEntry{}, fs.ErrNotExist
 	}
 	if f.pendingDirectory(dir) {
 		return service.DriveEntry{}, fs.ErrNotExist
@@ -237,7 +251,7 @@ func (f *filesystem) lookupEntry(ctx context.Context, name string, list func(con
 	index.mu.RLock()
 	entry, found := index.byName[base]
 	index.mu.RUnlock()
-	if found && visibleName(base) {
+	if found && f.visibleStoredName(base) {
 		return entry, nil
 	}
 	return service.DriveEntry{}, fs.ErrNotExist
@@ -266,7 +280,7 @@ func (f *filesystem) entries(ctx context.Context, dir string) ([]service.DriveEn
 		if job.Source != "" && parentKey(job.Source) == dir {
 			delete(merged, path.Base(job.Source))
 		}
-		if parentKey(job.Key) != dir {
+		if job.Key == "" || parentKey(job.Key) != dir {
 			continue
 		}
 		if job.Body != "" || job.Directory {
@@ -311,7 +325,7 @@ func (f *filesystem) Readdir(name string, fill func(string, *fuse.Stat_t, int64)
 		return 0
 	}
 	for _, entry := range entries {
-		if visibleName(entry.Name) && !fill(entry.Name, nil, 0) {
+		if f.visibleStoredName(entry.Name) && !fill(entry.Name, nil, 0) {
 			break
 		}
 	}

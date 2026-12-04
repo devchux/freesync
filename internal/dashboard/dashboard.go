@@ -92,6 +92,10 @@ func localRoutes(storage *dashboardStorage, host *localHost) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/direct/catalog", storage.catalog)
 	mux.HandleFunc("POST /api/direct/connections/{connection}/inventory", storage.connectionInventory)
+	mux.HandleFunc("GET /api/local/activity", storage.activity)
+	mux.HandleFunc("GET /api/local/activity/drafts/{id}", storage.downloadRecoveredDraft)
+	mux.HandleFunc("POST /api/local/activity", storage.startActivity)
+	mux.HandleFunc("POST /api/local/activity/{id}/{action}", storage.changeActivity)
 	mux.Handle("/", api)
 	return route.Local(mux, route.LocalHandlers{
 		HostStatus: host.snapshot, StartHost: host.start, StopHost: host.stop,

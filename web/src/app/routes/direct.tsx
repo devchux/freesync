@@ -1,7 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { ROUTES, SETTINGS_LINKS } from "@/utils/constants";
 import { useState } from "react";
-import { ArrowLeft, ChevronDown, FolderOpen, HardDrive, Settings } from "lucide-react";
+import { Activity, ArrowLeft, ChevronDown, FolderOpen, HardDrive, Settings, Trash2 } from "lucide-react";
 import {
   Navigate,
   Link,
@@ -23,6 +23,7 @@ import {
   StorageConnectionsPage,
   StorageFilesPage,
 } from "../pages/dashboard/connections";
+import { ActivityPage } from "../pages/dashboard/activity";
 import { FilesPage } from "../pages/dashboard/files";
 import { SettingsPage } from "../pages/dashboard/settings";
 import { StorageSetupPage } from "../pages/onboarding/setup";
@@ -51,7 +52,7 @@ export function DirectDashboardRoutes() {
     disclosure?.pathname === pathname ? disclosure.open : onSettings;
   const independent =
     currentSetting ||
-    [ROUTES.server, ROUTES.settings, ROUTES.addStorage].some((path) =>
+    [ROUTES.server, ROUTES.settings, ROUTES.addStorage, ROUTES.activity].some((path) =>
       matchPath(path, pathname),
     );
   if (!connections.data && !independent) {
@@ -87,7 +88,7 @@ export function DirectDashboardRoutes() {
         ? "Files"
         : matchPath(ROUTES.addStorage, pathname)
           ? "Add a storage connection"
-          : "Storage");
+          : matchPath(ROUTES.trash, pathname) ? "Trash" : matchPath(ROUTES.activity, pathname) ? "Activity" : "Storage");
   const navigation = (
     <>
       <NavLink to={ROUTES.storage} className="dashboard-link">
@@ -97,6 +98,14 @@ export function DirectDashboardRoutes() {
       <NavLink to={ROUTES.files} className="dashboard-link">
         <FolderOpen aria-hidden="true" className="size-4 shrink-0" />
         Files
+      </NavLink>
+      <NavLink to={ROUTES.trash} className="dashboard-link">
+        <Trash2 aria-hidden="true" className="size-4 shrink-0" />
+        Trash
+      </NavLink>
+      <NavLink to={ROUTES.activity} className="dashboard-link">
+        <Activity aria-hidden="true" className="size-4 shrink-0" />
+        Activity
       </NavLink>
       <div className="grid gap-1 max-md:basis-full">
         <div className="flex rounded-lg">
@@ -196,7 +205,9 @@ export function DirectDashboardRoutes() {
           path={ROUTES.storage}
           element={<StorageConnectionsPage connections={savedConnections} />}
         />
-        <Route path={ROUTES.files} element={<FilesPage connections={savedConnections} />} />
+        <Route path={ROUTES.activity} element={<ActivityPage />} />
+        <Route path={ROUTES.files} element={<FilesPage key="files" connections={savedConnections} />} />
+        <Route path={ROUTES.trash} element={<FilesPage key="trash" trash connections={savedConnections} />} />
         <Route path={ROUTES.settings} element={<SettingsPage />} />
         <Route
           path={ROUTES.storageFiles}

@@ -32,10 +32,14 @@ type openFile struct {
 }
 
 type workingEdit struct {
-	dirty    bool
-	writeErr error
-	snapshot string
-	append   bool
+	dirty                 bool
+	writeErr              error
+	snapshot              string
+	append                bool
+	checkpointID          string
+	checkpointCurrent     bool
+	checkpointChangedFrom int64
+	checkpointUncertain   bool
 }
 
 func (f *filesystem) Create(name string, flags int, _ uint32) (int, uint64) {
@@ -271,7 +275,7 @@ func (f *filesystem) Write(name string, data []byte, offset int64, handle uint64
 		if file.delta != nil {
 			file.delta.mark(offset, offset+int64(n))
 		}
-		file.edit.dirty = true
+		file.edit.markChanged(offset)
 	}
 	return n
 }
@@ -317,6 +321,7 @@ func (f *filesystem) flush(file *openFile) error {
 	}
 	file.edit.snapshot = id
 	file.edit.dirty = false
+	f.clearCheckpoint(file)
 	return nil
 }
 
@@ -348,6 +353,9 @@ func (f *filesystem) release(handle uint64) int {
 		err = errors.Join(err, file.local.Close())
 	}
 	if file.edit != nil {
+		if err == nil {
+			f.clearCheckpoint(file)
+		}
 		f.queue.endEdit(file.info.Key)
 		if err == nil && !handedOff {
 			err = f.queue.removeSpoolFile(file.local.Name())
@@ -408,7 +416,7 @@ func (f *filesystem) Truncate(name string, size int64, handle uint64) int {
 		if file.delta != nil {
 			file.delta.truncate(size)
 		}
-		file.edit.dirty = true
+		file.edit.markChanged(size)
 	} else if !errors.Is(err, errSpoolFull) {
 		file.edit.writeErr = err
 	}

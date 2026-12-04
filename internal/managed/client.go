@@ -238,6 +238,23 @@ func (c *Client) Stat(ctx context.Context, key string) (storage.FileInfo, error)
 	return file, err
 }
 
+// CommitRevision confirms the current revision still belongs to this commit.
+func (c *Client) CommitRevision(ctx context.Context, key, id string, directory bool) (string, error) {
+	if directory {
+		revision, err := c.DirectoryRevision(ctx, key)
+		if err == nil && revision != "mkdir-"+id {
+			err = storage.ErrFileChanged
+		}
+		return revision, err
+	}
+	var file storage.FileInfo
+	err := c.get(ctx, "stat", url.Values{"path": {key}, "commit": {id}}, &file)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && (file.CommitID != id || file.Revision == "" || file.Revision == "*") {
+		return "", storage.ErrFileChanged
+	}
+	return file.Revision, err
+}
+
 func (c *Client) ReadRange(ctx context.Context, file storage.FileInfo, offset int64, buffer []byte) (int, error) {
 	if offset < 0 {
 		return 0, fs.ErrInvalid

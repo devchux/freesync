@@ -12,6 +12,7 @@ export type MountStatus = {
   location?: string;
   writable: boolean;
   supported: boolean;
+  sync?: "pending" | "uploading" | "synced" | "needs attention";
   platform?: string;
 };
 

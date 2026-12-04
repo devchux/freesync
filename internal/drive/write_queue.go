@@ -35,6 +35,9 @@ type writeRemote interface {
 
 type writeJob struct {
 	ID              string
+	Order           uint64 `json:",omitempty"`
+	After           string `json:",omitempty"`
+	SourceAfter     string `json:",omitempty"`
 	UploadID        string `json:",omitempty"`
 	Checksum        string `json:",omitempty"`
 	Key             string
@@ -54,26 +57,34 @@ type writeJob struct {
 	Modified        time.Time
 	Attempted       bool
 	Blocked         bool
+	Conflict        bool `json:",omitempty"`
 	Failures        int
 	RetryAt         time.Time
 }
 
 type writeQueue struct {
-	invalidate   func(writeJob)
-	committed    func(writeJob, bool)
-	dir          string
-	budget       *spoolBudget
-	deferred     *deferredState
-	deferredJobs *deferredJobIndex
-	journal      *service.WriteJournal
-	journalErr   error
-	lock         *os.File
-	remote       writeRemote
-	mu           sync.Mutex
-	jobs         map[string]writeJob
-	held         map[string]bool
-	running      map[string]bool
-	blockedBy    map[string]string
+	invalidate           func(writeJob)
+	committed            func(writeJob, bool)
+	dir                  string
+	budget               *spoolBudget
+	deferred             *deferredState
+	deferredJobs         *deferredJobIndex
+	settleAfter          map[string]time.Time
+	journal              *service.WriteJournal
+	checkpointJournal    *service.WriteJournal
+	checkpointMu         sync.Mutex
+	checkpoints          map[string]checkpoint
+	recoveredCheckpoints map[string]bool
+	journalErr           error
+	lock                 *os.File
+	remote               writeRemote
+	mu                   sync.Mutex
+	jobs                 map[string]writeJob
+	sequence             uint64
+	held                 map[string]bool
+	running              map[string]bool
+	pins                 map[string]int
+	blockedBy            map[string]string
 }
 
 func (j writeJob) fileInfo() storage.FileInfo {
@@ -130,11 +141,11 @@ func (q *writeQueue) beginEdit(key string) (*os.File, writeJob, error) {
 	if job.Directory {
 		return nil, writeJob{}, errEditDirectory
 	}
-	if q.deferred != nil && job.Key == key && job.Body == "" && !job.RemoveDirectory && !job.Attempted {
+	if q.deferred != nil && !job.CopyMove && (job.Source == key || job.Key == key && job.Body == "" && !job.RemoveDirectory) {
 		q.held[key] = true
 		return nil, job, nil
 	}
-	if job.Key != key || job.Body == "" || (job.Source != "" && q.deferred == nil) || job.Attempted {
+	if job.Key != key || job.Body == "" || (job.Source != "" && q.deferred == nil) || job.Attempted && q.deferred == nil {
 		return nil, writeJob{}, errWritePending
 	}
 	file, err := os.Open(filepath.Join(q.dir, job.Body))
@@ -148,6 +159,11 @@ func (q *writeQueue) endEdit(key string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	delete(q.held, key)
+	if q.settleAfter != nil {
+		if job, ok := q.active(key); ok && !q.canPublish(job.ID) {
+			q.settleAfter[job.ID] = time.Now().Add(uploadSettleDelay)
+		}
+	}
 	if q.deferred != nil {
 		return
 	}
@@ -164,7 +180,16 @@ func (q *writeQueue) changes(dir string) (pendingDirectory bool, jobs []writeJob
 	if idx := q.deferredJobs; idx != nil {
 		job := q.jobs[idx.paths[dir]]
 		for id := range idx.dirs[dir] {
-			jobs = append(jobs, q.jobs[id])
+			visible := q.jobs[id]
+			if idx.paths[visible.Key] != id {
+				visible.Key = ""
+			}
+			if idx.paths[visible.Source] != id {
+				visible.Source = ""
+			}
+			if visible.Key != "" || visible.Source != "" {
+				jobs = append(jobs, visible)
+			}
 		}
 		return job.Directory && job.Key == dir, jobs
 	}
@@ -220,8 +245,15 @@ func (q *writeQueue) releaseRename(from, to string) {
 func (q *writeQueue) enqueue(job writeJob) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if _, exists := q.active(job.Key); exists || q.held[job.Key] || q.held[job.Source] {
+	if q.held[job.Key] || q.held[job.Source] {
 		return errWritePending
+	}
+	if prior, exists := q.active(job.Key); exists {
+		deleted := prior.Source == job.Key || prior.Body == "" && !prior.Directory && !prior.CopyMove
+		if q.deferred == nil || !deleted || job.Source != "" || !job.Directory && !job.Symlink {
+			return errWritePending
+		}
+		job.After = prior.ID
 	}
 	if job.Source != "" {
 		if _, exists := q.active(job.Source); exists {
@@ -283,6 +315,7 @@ func (q *writeQueue) localFile(key string) (*os.File, writeJob, error) {
 
 // setJob and complete update the overlay index under q.mu.
 func (q *writeQueue) setJob(job writeJob) {
+	q.sequence = max(q.sequence, job.Order)
 	if idx := q.deferredJobs; idx != nil {
 		if old, ok := q.jobs[job.ID]; ok {
 			idx.remove(old)
@@ -290,6 +323,9 @@ func (q *writeQueue) setJob(job writeJob) {
 		idx.add(job)
 	}
 	q.jobs[job.ID] = job
+	if q.settleAfter != nil && !q.canPublish(job.ID) {
+		q.settleAfter[job.ID] = time.Now().Add(uploadSettleDelay)
+	}
 }
 
 func (q *writeQueue) complete(job writeJob) error {
@@ -302,6 +338,7 @@ func (q *writeQueue) complete(job writeJob) error {
 		q.deferredJobs.remove(job)
 	}
 	delete(q.jobs, job.ID)
+	delete(q.settleAfter, job.ID)
 	delete(q.blockedBy, job.ID)
 	q.removeBody(job)
 	return nil
@@ -359,6 +396,9 @@ func (q *writeQueue) drain(ctx context.Context) {
 // readyJob runs under q.mu. File mutations reserve both ends of a rename
 // through active. A directory stays in the journal until publication succeeds.
 func (q *writeQueue) readyJob(now time.Time) string {
+	if q.uploadsPaused() {
+		return ""
+	}
 	directories := make(map[string]writeJob)
 	if q.deferredJobs == nil {
 		for _, job := range q.jobs {
@@ -368,8 +408,8 @@ func (q *writeQueue) readyJob(now time.Time) string {
 		}
 	}
 	for id, job := range q.jobs {
-		if job.Blocked || q.running[id] || now.Before(job.RetryAt) ||
-			q.held[job.Key] || q.held[job.Source] {
+		if job.After != "" || job.SourceAfter != "" || !q.canPublish(id) || q.operationHoldsJob(job) || job.Blocked || q.running[id] || now.Before(job.RetryAt) ||
+			q.held[job.Key] || q.held[job.Source] || q.isPinned(job) {
 			continue
 		}
 		if job.RemoveDirectory && q.hasDirectoryDependencies(job) {
@@ -381,9 +421,15 @@ func (q *writeQueue) readyJob(now time.Time) string {
 			for parent := parentKey(key); parent != ""; parent = parentKey(parent) {
 				folder := directories[parent]
 				if q.deferredJobs != nil {
-					folder = q.jobs[q.deferredJobs.paths[parent]]
+					for version := range q.deferredJobs.versions[parent] {
+						candidate := q.jobs[version]
+						if candidate.Directory && (job.Order == 0 || candidate.Order < job.Order) {
+							folder = candidate
+							break
+						}
+					}
 				}
-				if folder.Directory {
+				if folder.Directory && (job.Order == 0 || folder.Order < job.Order) {
 					waiting = true
 					if folder.Blocked || folder.Failures > 0 {
 						blocker = parent
@@ -405,7 +451,8 @@ func (q *writeQueue) readyJob(now time.Time) string {
 
 func (q *writeQueue) hasDirectoryDependencies(job writeJob) bool {
 	for _, other := range q.jobs {
-		if other.ID != job.ID && (pathWithin(other.Key, job.Key) || pathWithin(other.Source, job.Key)) {
+		if other.ID != job.ID && (job.Order == 0 || other.Order < job.Order) &&
+			(other.Key != job.Key && pathWithin(other.Key, job.Key) || other.Source != job.Key && pathWithin(other.Source, job.Key)) {
 			return true
 		}
 	}
@@ -418,7 +465,7 @@ func (q *writeQueue) process(ctx context.Context, id string) error {
 		q.mu.Unlock()
 		return q.journalErr
 	}
-	if q.deferred != nil && !q.deferred.Publishing {
+	if q.uploadsPaused() || (q.deferred != nil && !q.deferred.Publishing && len(q.deferred.Batch) == 0) {
 		q.mu.Unlock()
 		return errQueueIdle
 	}
@@ -430,7 +477,7 @@ func (q *writeQueue) process(ctx context.Context, id string) error {
 		}
 	}
 	job, ok := q.jobs[id]
-	if !ok || job.Blocked || q.running[id] || q.held[job.Key] || q.held[job.Source] {
+	if !ok || job.After != "" || job.SourceAfter != "" || !q.canPublish(id) || q.operationHoldsJob(job) || job.Blocked || q.running[id] || q.held[job.Key] || q.held[job.Source] || q.isPinned(job) {
 		q.mu.Unlock()
 		return nil
 	}
@@ -462,8 +509,24 @@ func (q *writeQueue) processLocked(ctx context.Context, job writeJob) error {
 	err := q.apply(request, job, replay)
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	delete(q.running, id)
+	defer delete(q.running, id)
 	job = q.jobs[id]
+	var revision string
+	if err == nil && q.deferred != nil {
+		if q.held[job.Key] || q.held[job.Source] || q.isPinned(job) {
+			// A reopened file can still be staging its successor. Replay the
+			// published snapshot by its commit ID after that writer closes.
+			return nil
+		}
+		if q.needsSuccessorRevision(job) {
+			q.mu.Unlock()
+			revision, err = q.confirmSuccessorRevision(request, job)
+			q.mu.Lock()
+			if err == nil && (q.held[job.Key] || q.held[job.Source] || q.isPinned(job)) {
+				return nil
+			}
+		}
+	}
 	if err == nil && q.committed != nil {
 		q.committed(job, replay)
 	} else if q.invalidate != nil {
@@ -473,18 +536,25 @@ func (q *writeQueue) processLocked(ctx context.Context, job writeJob) error {
 	case errors.Is(err, storage.ErrNativeMoveUnsupported) && len(job.Tree) == 0:
 		return errors.Join(err, q.complete(job))
 	case err == nil:
-		if err := q.complete(job); err != nil {
+		var err error
+		if q.deferred != nil {
+			err = q.completeWithSuccessors(job, revision)
+		} else {
+			err = q.complete(job)
+		}
+		if err != nil {
 			return err
 		}
 		q.report(job, "committed")
 		return nil
 	case writeNeedsAttention(err):
 		job.Blocked = true
+		job.Conflict = errors.Is(err, storage.ErrFileChanged) || errors.Is(err, fs.ErrExist)
 		if persistErr := q.record(job); persistErr != nil {
 			return errors.Join(err, persistErr)
 		}
 		state := "blocked"
-		if errors.Is(err, storage.ErrFileChanged) || errors.Is(err, fs.ErrExist) {
+		if job.Conflict {
 			state = "conflicted"
 		}
 		q.report(job, state)

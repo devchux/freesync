@@ -70,6 +70,9 @@ func (s *Storage) RemoveDirectory(ctx context.Context, key string) error {
 	if len(objects) != 1 || objects[0].Key != marker || objects[0].Size != 0 {
 		return storage.ErrDirectoryNotEmpty
 	}
+	if revision := objects[0].ListedRevision; revision != "" && revision != "*" {
+		return s.CommitDelete(ctx, marker, revision)
+	}
 	info, err := s.Stat(ctx, marker)
 	if err != nil {
 		return err
@@ -92,6 +95,44 @@ func (s *Storage) RemoveBrowserDirectory(ctx context.Context, key string) error 
 		return nil
 	}
 	return err
+}
+
+// DeleteBrowserTree uses a flat prefix listing on backends with batch deletion.
+// Other backends use the browser's directory walker.
+func (s *Storage) DeleteBrowserTree(ctx context.Context, key string, invalidate func(string)) (bool, error) {
+	backend, ok := s.backend.(interface {
+		DeleteObjects(context.Context, []storage.Object) error
+	})
+	if !ok {
+		return false, nil
+	}
+	if key == "." || !fs.ValidPath(key) {
+		return true, fs.ErrInvalid
+	}
+	prefix := key + "/"
+	objects, err := s.List(ctx, prefix)
+	if err != nil {
+		return true, err
+	}
+	for _, object := range objects {
+		if !strings.HasPrefix(object.Key, prefix) {
+			return true, fs.ErrInvalid
+		}
+	}
+	for len(objects) > 0 {
+		size := min(len(objects), 1000)
+		batch := objects[:size]
+		err := backend.DeleteObjects(ctx, batch)
+		// A failed batch can still have removed some objects.
+		for _, object := range batch {
+			invalidate(strings.TrimSuffix(object.Key, "/"))
+		}
+		if err != nil {
+			return true, err
+		}
+		objects = objects[size:]
+	}
+	return true, nil
 }
 
 // PlanDirectoryMove captures an object-store prefix before the first mutation.
@@ -136,14 +177,18 @@ func (s *Storage) PlanDirectoryMove(ctx context.Context, source, destination str
 		if !ok {
 			return nil, fs.ErrInvalid
 		}
-		info, err := s.Stat(ctx, object.Key)
-		if err != nil {
-			return nil, err
+		revision := object.ListedRevision
+		if revision == "" || revision == "*" {
+			info, err := s.Stat(ctx, object.Key)
+			if err != nil {
+				return nil, err
+			}
+			revision = info.Revision
 		}
-		if info.Revision == "" || info.Revision == "*" {
+		if revision == "" || revision == "*" {
 			return nil, storage.ErrFileChanged
 		}
-		item := storage.MoveObject{Source: object.Key, Destination: destination + "/" + suffix, Revision: info.Revision}
+		item := storage.MoveObject{Source: object.Key, Destination: destination + "/" + suffix, Revision: revision}
 		if suffix == "" {
 			item.DestinationRevision = destinationRevision
 		}

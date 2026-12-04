@@ -30,7 +30,7 @@ func Dashboard(mode Mode, api http.Handler) http.Handler {
 		if mode == DirectStorage {
 			paths = []string{"/welcome", "/server", "/setup", "/connections", "/connections/new", "/connections/{connection}/files", "/settings", "/settings/sharing", "/settings/restore-backup", "/settings/open-server", "/settings/mount-drive", "/host"}
 		}
-		paths = append(paths, "/files")
+		paths = append(paths, "/files", "/activity", "/trash")
 		if mode == ManagedDrives {
 			paths = append(paths, "/settings")
 		}

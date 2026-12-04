@@ -23,6 +23,37 @@ type deferredRemote struct {
 	folderQueueRemote
 }
 
+func TestDeferredUnlinkDiscardsStagedFileWithDirectDeletes(t *testing.T) {
+	remote := &deferredRemote{folderQueueRemote: folderQueueRemote{
+		testRemote: testRemote{files: make(map[string]testObject)},
+	}}
+	q, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.close()
+	if err := q.configureDeferred(&DeferredRun{Automatic: true}); err != nil {
+		t.Fatal(err)
+	}
+	m := &filesystem{store: remote, queue: q, deferProject: ".", directDeletes: true,
+		directories: cache.New[string, *directoryIndex](time.Minute, 64),
+		open:        make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+	name := "/project/temp"
+	code, handle := m.Create(name, fuse.O_WRONLY|fuse.O_EXCL, 0)
+	if code != 0 {
+		t.Fatalf("create = %d", code)
+	}
+	if code := m.Release(name, handle); code != 0 {
+		t.Fatalf("release = %d", code)
+	}
+	if code := m.Unlink(name); code != 0 {
+		t.Fatalf("unlink = %d", code)
+	}
+	if _, pending := q.pending("project/temp"); pending {
+		t.Fatal("temporary file is still queued")
+	}
+}
+
 func (r *deferredRemote) RemoveDirectory(context.Context, string) error {
 	return errors.New("unexpected remote removal")
 }
@@ -130,6 +161,17 @@ func TestDeferredInstallRetainsRenamedTreeAcrossRestart(t *testing.T) {
 	if held, err := HasDeferredSession(dir); err != nil || held {
 		t.Fatalf("session marker remains: %t, %v", held, err)
 	}
+}
+
+func (r *deferredRemote) CommitDirectory(ctx context.Context, key, id string, replay bool) error {
+	if r.files[key+"/"].commitID == id {
+		return nil
+	}
+	if err := r.MakeDirectory(ctx, key); err != nil {
+		return err
+	}
+	r.files[key+"/"] = testObject{revision: id, commitID: id}
+	return nil
 }
 
 func (r *deferredRemote) DirectoryRevision(_ context.Context, key string) (string, error) {
@@ -268,5 +310,183 @@ func TestDeferredCommandPublishesOnlyOnSuccess(t *testing.T) {
 				t.Fatalf("run = %v, published = %v", err, remote.published)
 			}
 		})
+	}
+}
+
+func TestMountWideDeferredBatchSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	remote := &deferredRemote{folderQueueRemote: folderQueueRemote{
+		testRemote: testRemote{files: make(map[string]testObject)},
+	}}
+	open := func() *writeQueue {
+		t.Helper()
+		q, err := openTestQueue(dir, remote)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := q.configureDeferred(&DeferredRun{}); err != nil {
+			q.close()
+			t.Fatal(err)
+		}
+		return q
+	}
+
+	func() {
+		q := open()
+		defer q.close()
+		mount := &filesystem{queue: q, store: remote, deferProject: ".",
+			directories: cache.New[string, *directoryIndex](time.Minute, 64),
+			open:        make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+		for _, name := range []string{"/first", "/second"} {
+			if code := mount.Mkdir(name, 0); code != 0 {
+				t.Fatalf("mkdir %s = %d", name, code)
+			}
+		}
+		if code := mount.Symlink("file", "/first/link"); code != 0 {
+			t.Fatalf("symlink = %d", code)
+		}
+		if code := mount.Rename("/first", "/renamed"); code != 0 {
+			t.Fatalf("rename = %d", code)
+		}
+		if _, err := mount.lookup(t.Context(), "/renamed/link"); err != nil {
+			t.Fatal(err)
+		}
+		q.drain(t.Context())
+		if len(remote.published) != 0 {
+			t.Fatalf("published held changes: %v", remote.published)
+		}
+		if err := q.publishBatch(); err != nil {
+			t.Fatal(err)
+		}
+		if code := mount.Rename("/renamed", "/moving"); code != 0 {
+			t.Fatalf("rename during publication = %d", code)
+		}
+		if _, err := mount.lookup(t.Context(), "/moving/link"); err != nil {
+			t.Fatalf("moved tree was not immediately visible: %v", err)
+		}
+		if code := mount.Mkdir("/third", 0); code != 0 {
+			t.Fatalf("mkdir during publication = %d", code)
+		}
+	}()
+
+	q := open()
+	defer q.close()
+	q.drain(t.Context())
+	if len(remote.published) != 3 {
+		t.Fatalf("published after restart = %v", remote.published)
+	}
+	if _, pending := q.pending("third"); !pending {
+		t.Fatal("later edits were not held")
+	}
+	if err := q.publishBatch(); err != nil {
+		t.Fatal(err)
+	}
+	q.drain(t.Context())
+	for _, key := range []string{"moving/", "moving/link", "third/"} {
+		if _, exists := remote.files[key]; !exists {
+			t.Fatalf("%s missing after second batch: %v", key, remote.published)
+		}
+	}
+	for _, key := range []string{"renamed/", "renamed/link"} {
+		if _, exists := remote.files[key]; exists {
+			t.Fatalf("%s remains after directory move: %v", key, remote.published)
+		}
+	}
+}
+
+func TestAutomaticDeferredSyncSkipsOpenWriter(t *testing.T) {
+	remote := &deferredRemote{folderQueueRemote: folderQueueRemote{
+		testRemote: testRemote{files: make(map[string]testObject)},
+	}}
+	q, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.close()
+	if err := q.configureDeferred(&DeferredRun{Automatic: true}); err != nil {
+		t.Fatal(err)
+	}
+	mount := &filesystem{queue: q, store: remote, deferProject: ".",
+		directories: cache.New[string, *directoryIndex](time.Minute, 64),
+		open:        make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+
+	code, handle := mount.Create("/export.mov", fuse.O_WRONLY|fuse.O_EXCL, 0)
+	if code != 0 {
+		t.Fatalf("create = %d", code)
+	}
+	if code := mount.Flush("/export.mov", handle); code != 0 {
+		t.Fatalf("flush = %d", code)
+	}
+	beforeEdit := time.Now()
+	if code := mount.Mkdir("/other-project", 0); code != 0 {
+		t.Fatalf("mkdir = %d", code)
+	}
+
+	for _, now := range []time.Time{beforeEdit, time.Now().Add(uploadSettleDelay)} {
+		if err := q.authorizeSettled(now, nil); err != nil {
+			t.Fatal(err)
+		}
+		q.drain(t.Context())
+		if now == beforeEdit && len(remote.published) != 0 {
+			t.Fatalf("published before settling: %v", remote.published)
+		}
+	}
+	if len(remote.published) != 1 || remote.published[0] != "other-project" {
+		t.Fatalf("published while export was open: %v", remote.published)
+	}
+	if code := mount.Release("/export.mov", handle); code != 0 {
+		t.Fatalf("release = %d", code)
+	}
+	if err := q.authorizeSettled(time.Now().Add(uploadSettleDelay), nil); err != nil {
+		t.Fatal(err)
+	}
+	q.drain(t.Context())
+	if len(remote.published) != 2 || remote.published[1] != "export.mov" {
+		t.Fatalf("published after close: %v", remote.published)
+	}
+}
+
+func TestDeferredRecursiveDeleteWhileChildPublishes(t *testing.T) {
+	remote := &deferredRemote{folderQueueRemote: folderQueueRemote{
+		testRemote: testRemote{files: map[string]testObject{
+			"project/":             {revision: "project"},
+			"project/remove/":      {revision: "folder"},
+			"project/remove/child": {revision: "file", body: "child"},
+		}},
+	}}
+	q, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.close()
+	if err := q.configureDeferred(&DeferredRun{Automatic: true}); err != nil {
+		t.Fatal(err)
+	}
+	mount := &filesystem{queue: q, store: remote, deferProject: ".",
+		directories: cache.New[string, *directoryIndex](time.Minute, 64),
+		open:        make(map[uint64]*openFile), writers: make(map[string]*openFile)}
+	if code := mount.Rmdir("/project/remove"); code != -fuse.ENOTEMPTY {
+		t.Fatalf("remove nonempty directory = %d", code)
+	}
+	if code := mount.Unlink("/project/remove/child"); code != 0 {
+		t.Fatalf("unlink child = %d", code)
+	}
+	if err := q.authorizeSettled(time.Now().Add(uploadSettleDelay), nil); err != nil {
+		t.Fatal(err)
+	}
+	if code := mount.Rmdir("/project/remove"); code != 0 {
+		t.Fatalf("remove directory while child is publishing = %d", code)
+	}
+	if _, err := mount.lookup(t.Context(), "/project/remove"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("removed directory is still visible: %v", err)
+	}
+	if err := q.authorizeSettled(time.Now().Add(uploadSettleDelay), nil); err != nil {
+		t.Fatal(err)
+	}
+	q.drain(t.Context())
+	for _, key := range []string{"project/remove/", "project/remove/child"} {
+		if _, exists := remote.files[key]; exists {
+			t.Fatalf("%q still exists remotely after sync", key)
+		}
 	}
 }

@@ -18,23 +18,7 @@ import (
 
 func mount(ctx context.Context, store MountStorage, location, options, runtimeName string, writes *WriteConfig, cacheConfig cache.Config, ready func(string)) (err error) {
 	files := &filesystem{store: store, open: make(map[uint64]*openFile), writers: make(map[string]*openFile)}
-	if writes != nil && writes.Deferred == nil {
-		files.cloud, _ = store.(cloudWriteRemote)
-		if files.cloud != nil {
-			cacheConfig.DiskPath = ""
-			if small, ok := store.(smallCloudRemote); ok && small.SmallFileSupported() {
-				files.smallFiles = small
-			}
-		} else {
-			files.directFiles, _ = store.(bufferedDirectRemote)
-		}
-		if files.cloud != nil || files.directFiles != nil {
-			files.cloudUploads = make(chan struct{}, 8)
-		}
-		if files.smallFiles != nil || files.directFiles != nil {
-			files.cloudBuffers = make(chan struct{}, cloudBufferBudget/cloudSmallFileLimit)
-		}
-	}
+
 	directoryTTL := cacheConfig.MetadataTTL
 	if writes != nil && directoryTTL <= 0 {
 		directoryTTL = 2 * time.Second
@@ -66,36 +50,60 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 		options += ",attr_timeout=0,entry_timeout=0,negative_timeout=0"
 	}
 	mode := "read-only"
+	var operations *Operations
 	if writes != nil {
+		if policy, ok := store.(interface{ DirectMountDeletes() bool }); ok {
+			files.directDeletes = policy.DirectMountDeletes() && writes.Deferred == nil
+		}
 		if !store.WritableMount() {
 			return errors.New("this storage does not support writable mounting")
 		}
-		if files.cloud == nil {
-			queue, err := openWriteQueue(writes.SpoolDir, store, writes.Database)
-			if err != nil {
-				return err
-			}
-			if err := queue.setSpoolLimit(writes.SpoolLimit); err != nil {
-				queue.close()
-				return err
-			}
-			if err := queue.configureDeferred(writes.Deferred); err != nil {
-				queue.close()
-				return err
-			}
-			if writes.Deferred != nil {
-				files.deferProject = writes.Deferred.Project
-			}
-			files.queue = queue
-			queue.invalidate = files.invalidateWrite
-			queue.committed = files.commitQueuedWrite
-			defer func() {
-				if files.stopWrites != nil {
-					files.stopWrites()
-				}
-				queue.close()
-			}()
+		queue, queueErr := openWriteQueue(writes.SpoolDir, store, writes.Database)
+		if queueErr != nil {
+			return queueErr
 		}
+		if err := queue.setSpoolLimit(writes.SpoolLimit); err != nil {
+			queue.close()
+			return err
+		}
+		if err := queue.configureDeferred(writes.Deferred); err != nil {
+			queue.close()
+			return err
+		}
+		if writes.Deferred != nil {
+			files.deferProject = writes.Deferred.Project
+			files.autoPublish = writes.Deferred.Automatic
+			if files.deferProject == "" {
+				files.deferProject = "."
+			}
+		}
+		files.queue = queue
+		if files.autoPublish && writes.OperationsReady != nil {
+			operations = &Operations{ctx: lifetime, queue: queue, location: location,
+				reserve: files.reservePaths, validate: waitForProject, running: make(map[string]context.CancelFunc)}
+		}
+		queue.invalidate = files.invalidateWrite
+		queue.committed = files.commitQueuedWrite
+		defer func() {
+			cancelReads()
+			if operations != nil {
+				operations.close()
+			}
+			if files.stopCheckpoints != nil {
+				files.stopCheckpoints()
+			}
+			if files.deferProject == "." {
+				defer files.reservePaths("/")()
+			}
+			if files.stopWrites != nil {
+				files.stopWrites()
+			}
+			if files.deferProject == "." {
+				err = errors.Join(err, queue.closeMountSession())
+			}
+			queue.close()
+		}()
+		files.reportSync = writes.SyncStatus
 		mode = "writable"
 		if runtime.GOOS != "windows" {
 			options += ",default_permissions"
@@ -103,11 +111,18 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 	} else {
 		options = "ro," + options
 	}
+	if runtime.GOOS == "darwin" && writes != nil && (writes.Deferred == nil || writes.Deferred.Project == "") {
+		// macOS only uses the per-volume Trash on a local macFUSE volume.
+		// A cloud-backed directory rename can stage files for up to five
+		// minutes. Give it time to return before macFUSE disconnects the mount.
+		options += ",local,daemon_timeout=360"
+		files.finderTrash = true
+	}
 	host := fuse.NewFileSystemHost(files)
 	var deferredResult chan error
 	var deferredStarted chan struct{}
 	var stopDeferred context.CancelFunc
-	if writes != nil && writes.Deferred != nil {
+	if writes != nil && writes.Deferred != nil && writes.Deferred.Project != "" {
 		deferredResult = make(chan error, 1)
 		deferredStarted = make(chan struct{})
 		runCtx, cancelRun := context.WithCancel(ctx)
@@ -138,10 +153,14 @@ func mount(ctx context.Context, store MountStorage, location, options, runtimeNa
 		finished := make(chan struct{})
 		defer close(finished)
 		files.onMount = func() {
+			if operations != nil {
+				writes.OperationsReady(operations)
+			}
 			ready(location)
 			go func() {
 				select {
 				case <-ctx.Done():
+					cancelReads()
 					host.Unmount()
 				case <-finished:
 				}

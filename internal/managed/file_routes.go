@@ -104,6 +104,15 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request, drive, member str
 		if err != nil {
 			return err
 		}
+		if id := r.URL.Query().Get("commit"); id != "" {
+			receipt, err := s.queries().ManagedCommitByID(ctx, drive, member, id)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil && receipt.Path == key && receipt.PublishedRevision == file.Revision {
+				file.CommitID = id
+			}
+		}
 		return json.NewEncoder(w).Encode(file)
 	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && action == "download":
 		return s.downloadFile(w, r, drive, key)

@@ -6,7 +6,10 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log"
+	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +24,24 @@ type directoryWriter interface {
 
 type directoryRenamer interface {
 	RenameDirectory(context.Context, string, string) error
+}
+
+// prepareFinderTrash provisions a per-user destination before reporting the
+// mount ready. Trash moves use the same journal as any other directory rename.
+func (f *filesystem) prepareFinderTrash() {
+	const root = "/.Trashes"
+	status := f.Mkdir(root, 0o733)
+	if status != 0 && status != -fuse.EEXIST {
+		log.Printf("FreeSync: prepare Finder Trash: %v", fuse.Error(status))
+		return
+	}
+	if status := f.Chmod(root, 0o733); status != 0 {
+		log.Printf("FreeSync: set Finder Trash permissions: %v", fuse.Error(status))
+		return
+	}
+	if status := f.Mkdir(root+"/"+strconv.Itoa(os.Getuid()), 0o700); status != 0 && status != -fuse.EEXIST {
+		log.Printf("FreeSync: prepare user Trash: %v", fuse.Error(status))
+	}
 }
 
 func (f *filesystem) Mkdir(name string, _ uint32) int {
@@ -40,10 +61,14 @@ func (f *filesystem) mutateDirectory(name string, create bool) (status int) {
 		return -fuse.ENOTSUP
 	}
 	key := strings.TrimPrefix(name, "/")
-	if key == "." || !fs.ValidPath(key) || !visibleName(path.Base(name)) {
+	base := path.Base(name)
+	if key == "." || !fs.ValidPath(key) || !f.visibleStoredName(base) || create && !visibleName(base) {
 		return -fuse.EINVAL
 	}
 	defer f.reservePaths(name)()
+	if f.deferProject != "" {
+		defer f.queue.pinPaths(key)()
+	}
 	if err := f.deferredMutation(name); err != nil {
 		return fileStatus(err)
 	}
@@ -86,6 +111,25 @@ func (f *filesystem) mutateDirectory(name string, create bool) (status int) {
 		}
 		return fileStatus(f.queue.enqueue(writeJob{Key: key, Directory: true, Modified: time.Now()}))
 	}
+	if f.directDeletes {
+		if f.directoryBusy(key) {
+			return -fuse.EBUSY
+		}
+		err := writer.RemoveDirectory(ctx, key)
+		if errors.Is(err, fs.ErrNotExist) {
+			err = nil // An implicit S3 directory disappears with its last object.
+		}
+		job := writeJob{Key: key, Directory: true}
+		if err == nil {
+			f.commitDirectDelete(job)
+		} else {
+			f.invalidateWrite(job)
+		}
+		if errors.Is(err, storage.ErrDirectoryNotEmpty) {
+			return -fuse.ENOTEMPTY
+		}
+		return fileStatus(err)
+	}
 	if f.deferProject != "" {
 		return f.removeDeferredDirectory(ctx, name, key)
 	}
@@ -108,6 +152,17 @@ func (f *filesystem) renameDirectory(ctx context.Context, from, to string) int {
 		return -fuse.EINVAL
 	}
 	if f.deferProject != "" {
+		if renamer, ok := f.store.(directoryRenamer); ok && f.autoPublish &&
+			!f.directoryBusy(source) && !f.directoryBusy(dest) {
+			// A staged destination parent must publish before the backend can
+			// rename into it. Keep that dependency in the deferred journal.
+			if _, pending := f.queue.pending(parentKey(dest)); !pending {
+				err := renamer.RenameDirectory(ctx, source, dest)
+				if !errors.Is(err, storage.ErrNativeMoveUnsupported) {
+					return f.directoryResult(err)
+				}
+			}
+		}
 		return f.renameDeferredDirectory(ctx, to, source, dest)
 	}
 	if f.directoryBusy(source) || f.directoryBusy(dest) {
@@ -153,15 +208,18 @@ func (f *filesystem) directoryResult(err error) int {
 }
 
 func (f *filesystem) directoryBusy(key string) bool {
-	if f.cloud != nil {
+	if f.cloud != nil || f.autoPublish {
 		f.mu.Lock()
-		defer f.mu.Unlock()
 		for name := range f.writers {
 			if pathWithin(name, key) {
+				f.mu.Unlock()
 				return true
 			}
 		}
-		return false
+		f.mu.Unlock()
+		if f.cloud != nil {
+			return false
+		}
 	}
 	f.queue.mu.Lock()
 	defer f.queue.mu.Unlock()

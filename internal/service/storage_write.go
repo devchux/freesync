@@ -119,6 +119,12 @@ type queuedWriter interface {
 	DeleteIfUnchanged(context.Context, string, string) error
 }
 
+// DirectMountDeletes reports whether mounted deletes can commit to the bucket.
+func (s *Storage) DirectMountDeletes() bool {
+	_, ok := s.backend.(*storage.S3)
+	return ok
+}
+
 func (s *Storage) WritableMount() bool {
 	_, ok := s.backend.(queuedWriter)
 	return ok

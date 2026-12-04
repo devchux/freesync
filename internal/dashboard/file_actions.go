@@ -92,6 +92,28 @@ func (d *dashboardStorage) deleteEntry(w http.ResponseWriter, r *http.Request) {
 	if disk != nil {
 		defer disk.Close()
 	}
+	if item.Directory {
+		directories := make(map[string]bool)
+		handled, err := store.DeleteBrowserTree(ctx, item.Path, func(key string) {
+			if disk == nil {
+				return
+			}
+			disk.DeleteMetadata("file:" + key)
+			for dir := key; dir != item.Path && !directories[dir]; dir = path.Dir(dir) {
+				disk.DeleteMetadata("dir:" + dir)
+				directories[dir] = true
+			}
+		})
+		if handled {
+			invalidateBrowserMetadata(disk, item.Path)
+			if err != nil {
+				http.Error(w, "Couldn’t finish deleting the item. Refresh the folder before retrying", http.StatusUnprocessableEntity)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
 	err := walkStorage(ctx, store, item.Path, item.Directory, nil, func(key string, directory bool) error {
 		var err error
 		if directory {

@@ -19,9 +19,31 @@ export function inviteURL(origin: string, drive: string, token: string) {
   return url.href;
 }
 
-export function localMountURL(server: string, drive: string) {
-  const url = new URL(ROUTES.mountDrive, LOCAL_DASHBOARD_ORIGIN);
-  url.search = new URLSearchParams({ server, drive }).toString();
+const localDashboardKey = "freesync.local-dashboard-origin";
+
+export function rememberLocalDashboard(callback: URL) {
+  try {
+    sessionStorage.setItem(localDashboardKey, callback.origin);
+  } catch {
+    // The default loopback address also works with browser storage disabled.
+  }
+}
+
+export function localDashboardURL(path: string) {
+  try {
+    const origin = new URL(sessionStorage.getItem(localDashboardKey) ?? LOCAL_DASHBOARD_ORIGIN);
+    if (origin.protocol === "http:" && origin.hostname === "127.0.0.1" && !origin.username && !origin.password) {
+      return new URL(path, origin.origin);
+    }
+  } catch {
+    // Ignore inaccessible or invalid browser storage.
+  }
+  return new URL(path, LOCAL_DASHBOARD_ORIGIN);
+}
+
+export function localMountURL(server: string, drive: string, writable: boolean) {
+  const url = localDashboardURL(ROUTES.mountDrive);
+  url.search = new URLSearchParams({ server, drive, write: String(writable) }).toString();
   return url.href;
 }
 

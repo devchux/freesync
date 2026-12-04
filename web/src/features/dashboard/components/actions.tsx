@@ -39,7 +39,7 @@ export function DriveActions({ drive, onChanged }: { drive: Row; onChanged: () =
         {browsing ? "Hide files" : "Browse files"}
       </Button>
       {browsing && <ManagedFiles drive={drive.name} />}
-      <a href={localMountURL(window.location.origin, drive.name)} className="underline underline-offset-4">Mount on this computer</a>
+      <a href={localMountURL(window.location.origin, drive.name, drive.access !== "Read only")} className="underline underline-offset-4">Mount on this computer</a>
       <a href={driveURL(drive.name, "export")} download={`${drive.name}.tar`} className="underline underline-offset-4">Export files</a>
       {drive.owner && <DriveAccess drive={drive.name} />}
     </div>

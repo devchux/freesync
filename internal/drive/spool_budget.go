@@ -36,7 +36,7 @@ func (q *writeQueue) setSpoolLimit(limit int64) error {
 	for _, entry := range entries {
 		name := entry.Name()
 		if !entry.Type().IsRegular() || !(strings.HasPrefix(name, "edit-") ||
-			strings.HasPrefix(name, "upload-") || strings.HasPrefix(name, moveScratchPrefix)) {
+			strings.HasPrefix(name, "upload-") || strings.HasPrefix(name, "checkpoint-") || strings.HasPrefix(name, moveScratchPrefix)) {
 			continue
 		}
 		info, err := entry.Info()

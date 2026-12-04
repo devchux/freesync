@@ -263,6 +263,9 @@ func appendAzureObjects(objects []Object, blobs []*container.BlobItem) ([]Object
 		}
 		object := Object{Key: *blob.Name}
 		if blob.Properties != nil {
+			if blob.Properties.ETag != nil {
+				object.ListedRevision = string(*blob.Properties.ETag)
+			}
 			if blob.Properties.ResourceType != nil && *blob.Properties.ResourceType == "directory" {
 				object.Key = strings.TrimSuffix(object.Key, "/") + "/"
 			}

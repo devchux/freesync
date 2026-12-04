@@ -252,3 +252,124 @@ func (r *nativeDeferredRemote) MakeDirectory(ctx context.Context, key string) er
 	defer r.mu.Unlock()
 	return r.deferredRemote.MakeDirectory(ctx, key)
 }
+
+func (r *nativeDeferredRemote) CommitDirectory(ctx context.Context, key, id string, replay bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deferredRemote.CommitDirectory(ctx, key, id, replay)
+}
+
+func (r *nativeDeferredRemote) DirectoryRevision(ctx context.Context, key string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deferredRemote.DirectoryRevision(ctx, key)
+}
+
+func (r *nativeDeferredRemote) RemoveDirectoryRevision(ctx context.Context, key, revision string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deferredRemote.RemoveDirectoryRevision(ctx, key, revision)
+}
+
+type nativePausedUpload struct {
+	*nativeDeferredRemote
+	started, resume, removed chan struct{}
+}
+
+func (r *nativePausedUpload) CommitWrite(ctx context.Context, key, revision, id string, replay bool, body io.ReadSeeker) error {
+	close(r.started)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.resume:
+		return r.nativeDeferredRemote.CommitWrite(ctx, key, revision, id, replay, body)
+	}
+}
+
+func (r *nativePausedUpload) CommitDelete(ctx context.Context, key, revision string) error {
+	err := r.nativeDeferredRemote.CommitDelete(ctx, key, revision)
+	if err == nil {
+		close(r.removed)
+	}
+	return err
+}
+
+func TestNativeDeferredDeleteDuringUpload(t *testing.T) {
+	if os.Getenv("FREESYNC_TEST_NATIVE_MOUNT") != "1" {
+		t.Skip("set FREESYNC_TEST_NATIVE_MOUNT=1 on a host with the native filesystem driver")
+	}
+	dir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		t.Setenv("HOME", dir)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	remote := &nativePausedUpload{
+		nativeDeferredRemote: &nativeDeferredRemote{deferredRemote: deferredRemote{
+			folderQueueRemote: folderQueueRemote{testRemote: testRemote{files: map[string]testObject{
+				"ready.txt": {body: "ready", revision: "ready"},
+			}}},
+		}},
+		started: make(chan struct{}), resume: make(chan struct{}), removed: make(chan struct{}),
+	}
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- MountWithContext(ctx, remote, &WriteConfig{
+			SpoolDir: filepath.Join(dir, "spool"),
+			Database: database.Config{Type: database.SQLite, Address: filepath.Join(dir, "queue.sqlite")},
+			Deferred: &DeferredRun{Automatic: true},
+		}, cache.Config{MetadataTTL: time.Second}, func(path string) { ready <- path })
+	}()
+	var root string
+	select {
+	case root = <-ready:
+	case err := <-done:
+		t.Fatalf("mount exited before becoming ready: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("native filesystem did not unmount")
+		}
+	}()
+	root += string(os.PathSeparator)
+	for {
+		if data, err := os.ReadFile(filepath.Join(root, "ready.txt")); err == nil && string(data) == "ready" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("temporary mount never became visible")
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	name := filepath.Join(root, "delete-during-upload")
+	if err := os.WriteFile(name, []byte("synthetic file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-remote.started:
+	case <-ctx.Done():
+		t.Fatal("automatic upload did not start")
+	}
+	if err := os.Remove(name); err != nil {
+		t.Fatalf("native delete during upload: %v", err)
+	}
+	if _, err := os.Stat(name); !os.IsNotExist(err) {
+		t.Fatalf("file still visible after native delete: %v", err)
+	}
+	close(remote.resume)
+	select {
+	case <-remote.removed:
+	case <-ctx.Done():
+		t.Fatal("deletion did not follow the upload")
+	}
+}

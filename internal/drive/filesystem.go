@@ -29,49 +29,73 @@ type driveReader interface {
 
 type filesystem struct {
 	fuse.FileSystemBase
-	store        driveReader
-	directories  *cache.Cache[string, *directoryIndex]
-	metadata     *cache.Cache[string, storage.FileInfo]
-	reader       *cache.Reader
-	disk         *cache.Disk
-	metadataTTL  time.Duration
-	catalogMu    sync.Mutex
-	catalogEpoch uint64
-	mu           sync.Mutex
-	next         uint64
-	open         map[uint64]*openFile
-	queue        *writeQueue
-	cloud        cloudWriteRemote
-	smallFiles   smallCloudRemote
-	directFiles  bufferedDirectRemote
-	cloudBuffers chan struct{}
-	cloudUploads chan struct{}
-	pathMu       sync.Mutex
-	reserved     map[string]chan struct{}
-	attributeMu  sync.RWMutex
-	attributes   map[string]mountAttributes
-	writers      map[string]*openFile
-	stopWrites   func()
-	onMount      func()
-	commandCtx   context.Context
-	listCalls    atomic.Uint64
-	listErrors   atomic.Uint64
-	listNanos    atomic.Uint64
-	writeErrors  map[string]error
-	writerEpoch  uint64
-	deferProject string
+	store           driveReader
+	directories     *cache.Cache[string, *directoryIndex]
+	metadata        *cache.Cache[string, storage.FileInfo]
+	reader          *cache.Reader
+	disk            *cache.Disk
+	metadataTTL     time.Duration
+	catalogMu       sync.Mutex
+	catalogEpoch    uint64
+	mu              sync.Mutex
+	next            uint64
+	open            map[uint64]*openFile
+	queue           *writeQueue
+	cloud           cloudWriteRemote
+	smallFiles      smallCloudRemote
+	directFiles     bufferedDirectRemote
+	cloudBuffers    chan struct{}
+	cloudUploads    chan struct{}
+	pathMu          sync.Mutex
+	reserved        map[string]chan struct{}
+	attributeMu     sync.RWMutex
+	attributes      map[string]mountAttributes
+	writers         map[string]*openFile
+	stopWrites      func()
+	stopCheckpoints func()
+	onMount         func()
+	finderTrash     bool
+	directDeletes   bool
+	commandCtx      context.Context
+	listCalls       atomic.Uint64
+	listErrors      atomic.Uint64
+	listNanos       atomic.Uint64
+	writeErrors     map[string]error
+	writerEpoch     uint64
+	deferProject    string
+	autoPublish     bool
+	reportSync      func(string)
 }
 
 func (f *filesystem) Init() {
+	if f.finderTrash {
+		f.prepareFinderTrash()
+	}
 	if f.onMount != nil {
 		defer f.onMount()
 	} else if f.directories != nil {
-		fmt.Fprintln(os.Stderr, "Mount commands: refresh, status, wait-sync.")
+		if f.autoPublish {
+			fmt.Fprintln(os.Stderr, "FreeSync is syncing changes automatically. Mount commands: refresh, status, wait-sync.")
+		} else if f.deferProject == "." {
+			fmt.Fprintln(os.Stderr, "FreeSync is staging changes locally. Mount commands: refresh, status, publish.")
+			f.watchMountBatch()
+		} else {
+			fmt.Fprintln(os.Stderr, "Mount commands: refresh, status, wait-sync.")
+		}
 		go f.readMountCommands()
+	}
+	if f.autoPublish || f.reportSync != nil {
+		go f.monitorSync()
 	}
 	if f.queue == nil {
 		return
 	}
+	checkpointsDone := make(chan struct{})
+	f.stopCheckpoints = func() { <-checkpointsDone }
+	go func() {
+		defer close(checkpointsDone)
+		f.checkpointWriters()
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	f.stopWrites = func() {

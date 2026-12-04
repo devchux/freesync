@@ -27,7 +27,7 @@ func (r *testRemote) Stat(_ context.Context, key string) (storage.FileInfo, erro
 	if !exists {
 		return storage.FileInfo{}, fs.ErrNotExist
 	}
-	return storage.FileInfo{Object: storage.Object{Key: key, Size: int64(len(file.body))}, Revision: file.revision}, nil
+	return storage.FileInfo{Object: storage.Object{Key: key, Size: int64(len(file.body))}, Revision: file.revision, CommitID: file.commitID}, nil
 }
 
 func (r *testRemote) ReadDir(ctx context.Context, dir string) ([]service.DriveEntry, error) {
@@ -50,6 +50,64 @@ func (r *testRemote) ReadRange(_ context.Context, file storage.FileInfo, offset 
 		err = nil
 	}
 	return n, err
+}
+
+func TestFilesystemDirectDeleteCommitsWithoutQueueing(t *testing.T) {
+	remote := &testRemote{files: map[string]testObject{"report": {body: "data", revision: "original"}}}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{
+		store: remote, queue: queue, directDeletes: true,
+		directories: cache.New[string, *directoryIndex](time.Minute, 64),
+		metadata:    cache.New[string, storage.FileInfo](time.Minute, 64),
+	}
+	if got := mount.Unlink("/report"); got != 0 {
+		t.Fatalf("unlink returned %d", got)
+	}
+	if _, exists := remote.files["report"]; exists {
+		t.Fatal("file still exists in storage after unlink returned")
+	}
+	if _, pending := queue.pending("report"); pending {
+		t.Fatal("direct deletion was queued")
+	}
+}
+
+func TestDirectDeleteCanEnumerateStoredMacSidecars(t *testing.T) {
+	remote := &testRemote{files: map[string]testObject{
+		".DS_Store": {body: "metadata", revision: "original"},
+		"._file":    {body: "metadata", revision: "original"},
+	}}
+	queue, err := openTestQueue(t.TempDir(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queue.close()
+	mount := &filesystem{
+		store: remote, queue: queue, directDeletes: true,
+		directories: cache.New[string, *directoryIndex](time.Minute, 64),
+		metadata:    cache.New[string, storage.FileInfo](time.Minute, 64),
+	}
+	var children []string
+	status := mount.Readdir("/", func(name string, _ *fuse.Stat_t, _ int64) bool {
+		if name != "." && name != ".." {
+			children = append(children, name)
+		}
+		return true
+	}, 0, 0)
+	if status != 0 || len(children) != 2 {
+		t.Fatalf("readdir returned %d, children %q", status, children)
+	}
+	for _, child := range children {
+		if status := mount.Unlink("/" + child); status != 0 {
+			t.Fatalf("unlink %q returned %d", child, status)
+		}
+	}
+	if len(remote.files) != 0 {
+		t.Fatalf("storage still has %d files", len(remote.files))
+	}
 }
 
 func TestFilesystemSaveRenameDelete(t *testing.T) {

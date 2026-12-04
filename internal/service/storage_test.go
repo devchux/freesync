@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -36,6 +37,42 @@ func (b memoryBackend) List(_ context.Context, prefix string) ([]storage.Object,
 func (b memoryBackend) Delete(_ context.Context, key string) error {
 	delete(b, key)
 	return nil
+}
+
+type batchDeleteBackend struct {
+	memoryBackend
+	batches []int
+}
+
+func (b *batchDeleteBackend) DeleteObjects(ctx context.Context, objects []storage.Object) error {
+	b.batches = append(b.batches, len(objects))
+	for _, object := range objects {
+		if err := b.Delete(ctx, object.Key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestDeleteBrowserTreeBatchesOnlySelectedPrefix(t *testing.T) {
+	backend := &batchDeleteBackend{memoryBackend: memoryBackend{
+		"node_modules/": "", "node_modules-backup/file": "keep",
+	}}
+	for i := range 1000 {
+		backend.memoryBackend[fmt.Sprintf("node_modules/pkg/%d", i)] = ""
+	}
+	store := &Storage{backend: backend}
+	invalidated := 0
+	handled, err := store.DeleteBrowserTree(t.Context(), "node_modules", func(string) { invalidated++ })
+	if !handled || err != nil || invalidated != 1001 {
+		t.Fatalf("handled=%v, error=%v, invalidated=%d", handled, err, invalidated)
+	}
+	if len(backend.batches) != 2 || backend.batches[0] != 1000 || backend.batches[1] != 1 {
+		t.Fatalf("batch sizes: %v", backend.batches)
+	}
+	if len(backend.memoryBackend) != 1 || backend.memoryBackend["node_modules-backup/file"] != "keep" {
+		t.Fatal("delete did not preserve the neighboring prefix")
+	}
 }
 
 func TestStorageObjectLifecycle(t *testing.T) {

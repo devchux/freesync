@@ -22,10 +22,12 @@ import (
 
 // WriteConfig selects a metadata database and a directory for local file data.
 type WriteConfig struct {
-	SpoolDir   string
-	Database   database.Config
-	SpoolLimit int64
-	Deferred   *DeferredRun
+	SpoolDir        string
+	Database        database.Config
+	SpoolLimit      int64
+	Deferred        *DeferredRun
+	SyncStatus      func(string)
+	OperationsReady func(*Operations)
 }
 
 const journalTimeout = 10 * time.Second
@@ -87,7 +89,17 @@ func (q *writeQueue) openSpool(config database.Config) error {
 		}
 		q.setJob(job)
 	}
-	return q.importLegacy(ctx)
+	if err := q.importLegacy(ctx); err != nil {
+		return err
+	}
+	checkpointID := sha256.Sum256([]byte("checkpoint:" + id))
+	q.checkpointJournal, err = service.OpenWriteJournal(ctx, config, hex.EncodeToString(checkpointID[:]))
+	if err != nil {
+		return fmt.Errorf("open checkpoint journal: %w", err)
+	}
+	q.checkpoints = make(map[string]checkpoint)
+	q.recoveredCheckpoints = make(map[string]bool)
+	return q.loadCheckpoints(ctx)
 }
 
 func (q *writeQueue) spoolID() (string, error) {
@@ -127,7 +139,8 @@ func decodeJob(record service.WriteRecord) (writeJob, error) {
 	if err := json.Unmarshal([]byte(record.Payload), &job); err != nil {
 		return job, err
 	}
-	if job.ID == "" || job.ID != record.ID {
+	if job.ID == "" || job.ID != record.ID || job.After == job.ID || job.SourceAfter == job.ID ||
+		(job.After != "" || job.SourceAfter != "") && job.Order == 0 {
 		return job, errors.New("write queue contains an invalid job ID")
 	}
 	if job.Body != "" && (filepath.Base(job.Body) != job.Body || !strings.HasPrefix(job.Body, "upload-")) {
@@ -199,6 +212,11 @@ func (q *writeQueue) importLegacy(ctx context.Context) error {
 }
 
 func (q *writeQueue) record(job writeJob) error {
+	if job.Order == 0 && q.deferred != nil {
+		if _, existing := q.jobs[job.ID]; !existing {
+			q.orderSuccessor(&job)
+		}
+	}
 	raw, err := json.Marshal(job)
 	if err != nil {
 		return err
@@ -230,6 +248,9 @@ func (q *writeQueue) updateJournal(update func(context.Context) error) error {
 }
 
 func (q *writeQueue) close() {
+	if q.checkpointJournal != nil {
+		q.checkpointJournal.Close()
+	}
 	if q.journal != nil {
 		q.journal.Close()
 	}
@@ -332,14 +353,19 @@ func (q *writeQueue) saveSnapshot(key, previous string, snapshot func() (writeJo
 	if err != nil {
 		return "", fmt.Errorf("local upload retained at %s: %w", filepath.Join(q.dir, newJob.Body), err)
 	}
-	if exists {
-		newJob.ID = job.ID
+	replace := exists && job.Key == key && !q.sealedJob(job)
+	if replace {
+		newJob.ID, newJob.Order = job.ID, job.Order
+		newJob.After, newJob.SourceAfter = job.After, job.SourceAfter
 		newJob.Source, newJob.SourceRevision = job.Source, job.SourceRevision
+	} else if exists {
+		newJob.After = job.ID
+		q.orderSuccessor(&newJob)
 	}
 	if err := q.record(newJob); err != nil {
 		return "", fmt.Errorf("local upload retained at %s: %w", filepath.Join(q.dir, newJob.Body), err)
 	}
-	if exists {
+	if replace {
 		q.removeBody(job)
 	}
 	return newJob.ID, nil
@@ -352,7 +378,7 @@ func (q *writeQueue) editSnapshot(key, previous string) (writeJob, bool, error) 
 		return writeJob{}, false, q.journalErr
 	}
 	job, exists := q.active(key)
-	if !q.held[key] || (exists && (job.ID != previous || job.Attempted || (job.Source != "" && q.deferred == nil))) ||
+	if !q.held[key] || (exists && (job.ID != previous || job.Attempted && q.deferred == nil || (job.Source != "" && q.deferred == nil))) ||
 		(!exists && previous != "") {
 		return writeJob{}, false, errWritePending
 	}
